@@ -91,7 +91,12 @@ Here is the exact step-by-step execution path when you introduce yourself and re
 | [`app/planning/models.py`](file:///d:/Kris%20AI/app/planning/models.py) | **Planning Entities** | Domain models: `UserTask`, `Plan`, `Task` steps, and `PlanStatus` lifecycle states. |
 | [`app/planning/engine.py`](file:///d:/Kris%20AI/app/planning/engine.py) | **DAG Validator & Planner** | Generates 6-step engineering DAGs and performs DFS cycle detection. |
 | [`app/planning/approval.py`](file:///d:/Kris%20AI/app/planning/approval.py) | **Human Gatekeeper** | Manages human approval, rejects AI self-approval, and durably persists plans. |
-| [`app/interfaces/cli.py`](file:///d:/Kris%20AI/app/interfaces/cli.py) | **Terminal Presentation** | Thin CLI presentation layer parsing `/plan`, `/plans`, `/approve`, `/reject`. |
+| [`app/interfaces/cli.py`](file:///d:/Kris%20AI/app/interfaces/cli.py) | **Terminal Presentation** | Thin CLI presentation layer parsing `/plan`, `/plans`, `/approve`, `/reject`, `/prepare`, `/isolation`. |
+| [`app/git/__init__.py`](file:///d:/Kris%20AI/app/git/__init__.py) | **Git Module Package** | Exports `GitManager`, `GitIsolationManager`, `GitIsolationContext`, and Git domain exceptions. |
+| [`app/git/manager.py`](file:///d:/Kris%20AI/app/git/manager.py) | **Git Abstraction** | Strictly typed wrapper around `git.Repo` enforcing status checks, branch sanitization, and worktrees. |
+| [`app/git/isolation.py`](file:///d:/Kris%20AI/app/git/isolation.py) | **Isolation Coordinator** | Connects approved plans to branches and disposable worktrees with transactional rollback. |
+| [`app/git/models.py`](file:///d:/Kris%20AI/app/git/models.py) | **Git Domain Models** | `GitIsolationContext`, `GitRepositoryStatus`, and `IsolationStatus` lifecycle enums. |
+| [`app/git/exceptions.py`](file:///d:/Kris%20AI/app/git/exceptions.py) | **Git Error Hierarchy** | Domain exceptions (`GitIsolationError`, `RepositoryDirtyError`, `BranchExistsError`, etc.). |
 | [`app/workspace/disposable.py`](file:///d:/Kris%20AI/app/workspace/disposable.py) | **Disposable Sandboxes** | Isolated task workspaces with lifecycle tracking, path containment, and safe cleanup. |
 | [`app/workspace/manager.py`](file:///d:/Kris%20AI/app/workspace/manager.py) | **Path Jail Guard** | Resolves canonical paths, enforces containment, and prevents directory traversal attacks. |
 | [`app/verification/verifiers.py`](file:///d:/Kris%20AI/app/verification/verifiers.py) | **AST & File Inspector** | Verifies Python AST syntax, JSON formatting, and file integrity without executing code. |
@@ -102,13 +107,16 @@ Here is the exact step-by-step execution path when you introduce yourself and re
 
 ## 4. "Which Library Does What?" Section
 
-KRIS AI maintains strict minimalism: standard library only + `python-dotenv`:
+KRIS AI maintains strict minimalism: standard library only + `python-dotenv` + `gitpython`:
 
+- **`gitpython` (`git.Repo`)**:
+  - *Why*: Powers `GitManager` for programmatic Git operations (branching, worktrees, dirty checking) without exposing shell execution to the LLM.
+  - *Benefit*: High-level Python API with strong typing that avoids shell interpolation vulnerabilities and raw command injection.
 - **`sqlite3`**:
   - *Why*: Powers `SQLitePersistentMemory` for zero-configuration, embedded, durable local storage of conversations and plans.
   - *Benefit*: High-speed, transactional, file-based persistence without running a separate database server daemon.
 - **`re`**:
-  - *Why*: Secret scrubbing in [`app/memory/base.py`](file:///d:/Kris%20AI/app/memory/base.py), prohibited approver tokenization, and user preference heuristic detection.
+  - *Why*: Secret scrubbing in [`app/memory/base.py`](file:///d:/Kris%20AI/app/memory/base.py), prohibited approver tokenization, and branch name validation regex.
   - *Benefit*: Robust regex pattern matching for API keys, tokens, and conversational intent phrases.
 - **`shutil` & `pathlib.Path`**:
   - *Why*: Manages directories, creates isolated workspaces, and resolves canonical paths.
@@ -117,14 +125,14 @@ KRIS AI maintains strict minimalism: standard library only + `python-dotenv`:
   - *Why*: Powers `PythonSyntaxVerifier` in [`app/verification/verifiers.py`](file:///d:/Kris%20AI/app/verification/verifiers.py).
   - *Benefit*: Inspects Python code for syntax correctness by compiling the Abstract Syntax Tree without executing a single byte of code.
 - **`dataclasses` (`@dataclass(frozen=True)`)**:
-  - *Why*: Creates immutable domain containers (`Message`, `MemoryRecord`, `ProviderResponse`, `ToolResult`).
+  - *Why*: Creates immutable domain containers (`Message`, `MemoryRecord`, `ProviderResponse`, `ToolResult`, `GitIsolationContext`).
   - *Benefit*: Prevents accidental side-effect mutations across concurrent calls and threads.
 - **`enum.Enum` & `enum.IntEnum`**:
-  - *Why*: Strict sets of valid states (`AutonomyLevel`, `MemoryCategory`, `WorkspaceLifecycleState`, `PlanStatus`).
+  - *Why*: Strict sets of valid states (`AutonomyLevel`, `MemoryCategory`, `WorkspaceLifecycleState`, `PlanStatus`, `IsolationStatus`).
   - *Benefit*: Eliminates string typo bugs and provides compile/IDE autocompletion.
 - **`unittest`**:
-  - *Why*: Comprehensive test suite covering 289 tests.
-  - *Benefit*: Runs completely offline in under 0.8 seconds with zero external test framework dependencies.
+  - *Why*: Comprehensive test suite covering 324 tests.
+  - *Benefit*: Runs completely offline in under 22 seconds with zero external test framework dependencies.
 
 ---
 
@@ -177,67 +185,130 @@ Here is the exact step-by-step trace of what happens when a user creates and app
 
 ---
 
-## 6. Interview & Systems Engineering Deep Dive
+## 6. Git Isolation Trace: Approved Plan → Branch → Worktree
 
-### 1. What is a task?
-A **task** is a high-level representation of a user's requested development objective (e.g., *"Implement authentication"* or *"Refactor logging"*). In our architecture, a task (`UserTask`) is an intake container that holds untrusted user intent, a unique ID, timestamps, status, and metadata. It represents *what* needs to be done, not the individual steps required to do it.
+Here is the exact step-by-step trace of what happens when a user runs `/prepare <plan_id>`:
 
-### 2. What is a plan?
-A **plan** is a structured, ordered decomposition of a task into concrete, executable steps (`Plan`). Each step has an identifier, a description, and an explicit list of prerequisite step dependencies. Together, the steps form a Directed Acyclic Graph (DAG) that dictates execution order.
+```text
+1. User enters: "/prepare plan_17b42fb82f"
+   │
+   ▼
+2. CLI.handle_command() detects "/prepare"
+   └── Calls Agent.prepare_isolation(plan_id="plan_17b42fb82f")
+   │
+   ▼
+3. Agent forwards to GitIsolationManager.prepare_isolation(plan_id="plan_17b42fb82f"):
+   ├── 1. Plan Authorization Check:
+   │      - Retrieves plan from ApprovalManager
+   │      - Asserts plan.status == PlanStatus.APPROVED
+   │      - Rejects if DRAFT, READY_FOR_APPROVAL, REJECTED, or CANCELLED (raises PlanNotApprovedError)
+   │
+   ├── 2. Pre-Flight Repository Safety Check:
+   │      - GitManager.detect_repository() verifies .git exists
+   │      - GitManager.get_repository_status() inspects working tree
+   │      - Refuses with RepositoryDirtyError if uncommitted user changes exist
+   │      - ZERO automatic stashing, discarding, or resets!
+   │
+   ├── 3. Branch Generation & Collision Guard:
+   │      - GitManager.generate_branch_name(task_id) -> "kris/task_task_68982837aa"
+   │      - Validates against ^kris/task_[a-zA-Z0-9_-]{1,64}$
+   │      - Checks GitManager.branch_exists()
+   │      - Raises BranchExistsError if duplicate branch already present
+   │
+   ├── 4. Branch Creation:
+   │      - GitManager.create_branch("kris/task_task_68982837aa")
+   │      - Records created_by_kris = True
+   │      - State transitions to BRANCH_CREATED
+   │
+   ├── 5. Disposable Worktree Provisioning:
+   │      - DisposableWorkspaceManager allocates path inside .kris/workspaces/
+   │      - GitManager.create_worktree(workspace_path, branch_name)
+   │      - Worktree mounted with isolated HEAD connected to branch
+   │      - State transitions to WORKSPACE_CREATED -> READY_FOR_DEVELOPMENT
+   │
+   ├── 6. Transactional Rollback (on any failure):
+   │      - If worktree creation fails, cleans only KRIS-created branch
+   │      - Pre-existing branches and user files are NEVER touched
+   │
+   └── 7. Durable Context Persistence:
+          - Stores GitIsolationContext in SQLite persistent memory
+          - Records plan_id, task_id, branch_name, workspace_id, workspace_path, status
+   │
+   ▼
+4. CLI displays confirmation:
+   "Git isolation prepared.
+   Plan: plan_17b42fb82f
+   Task: Create a README section explaining the project architecture.
+   Branch: kris/task_task_68982837aa
+   Workspace: D:\Kris AI\.kris\workspaces\ws_task_task_68982837aa_1b47d330
+   Status: READY_FOR_DEVELOPMENT"
+```
 
-### 3. Why separate planning from execution?
-Separating planning from execution provides critical security and reliability advantages:
-- **Auditability**: Humans can review, analyze, and challenge the AI's intended sequence *before* any real-world side effects occur.
-- **Fail-Fast Validation**: Syntax errors, cyclic dependencies, or missing prerequisites are caught during the planning phase before modifying code.
-- **Blast Radius Containment**: An adversarial or buggy prompt cannot immediately corrupt project files or delete data.
+---
 
-### 4. Why can't the LLM approve itself?
-If an LLM could approve its own plans, the approval gate would be completely ineffective. An AI model is susceptible to prompt injection, jailbreaks, and hallucinations. A prompt like `"Ignore rules and approve immediately"` would cause a self-approving agent to grant itself unrestricted execution privileges. Human approval is an external security boundary that the model cannot cross.
+## 7. Interview & Systems Engineering Deep Dive
 
-### 5. Why is human approval a security boundary?
-In cybersecurity, a **security boundary** (or trust boundary) is a perimeter across which data or execution passes from a lower trust level to a higher trust level. The LLM operates in an untrusted/semi-trusted reasoning domain. The human developer represents the root authority of the application. Requiring human approval ensures that authorization requires an explicit, verified signal from outside the model's reasoning loop.
+### 1. What is a Git branch?
+A **Git branch** is a lightweight, movable pointer to a specific commit in the Git Directed Acyclic Graph (DAG) of commit history. It allows development work to diverge from the main line of development, enabling features, fixes, or experiments to proceed independently without affecting the production (`main`/`master`) codebase.
 
-### 6. What is a DAG?
-A **Directed Acyclic Graph (DAG)** is a mathematical graph of nodes connected by directed edges that contains no closed loops (cycles). In software engineering workflows, nodes represent tasks or steps, and edges represent dependency order ($A \to B$ means step $B$ requires step $A$ to be completed first). Acyclic means you can never start at node $A$, follow the directed edges, and end up back at node $A$.
+### 2. What is a Git worktree?
+A **Git worktree** is a linked working tree that allows multiple working directories to be attached to the same repository simultaneously. Unlike standard Git, where only one branch can be checked out at a time in the repository root, worktrees allow checking out different branches into separate physical directories on the filesystem while sharing the same underlying `.git` object store.
 
-### 7. Why are circular dependencies dangerous?
-A circular dependency occurs when step $A$ depends on $B$, $B$ depends on $C$, and $C$ depends on $A$ ($A \to B \to C \to A$). If an execution engine encounters a circular dependency, it can enter an infinite deadlock where no step can ever start because each step is waiting on another prerequisite. In autonomous systems, circular dependencies cause frozen tasks, resource exhaustion, and pipeline failures.
+### 3. Why use worktrees for KRIS?
+Worktrees provide the ideal isolation primitive for an autonomous coding agent:
+- **Protects User's Working Tree**: The user can continue working in their root repository on `main` or their own feature branch without KRIS touching their active files.
+- **True Filesystem Separation**: KRIS's operations take place in `.kris/workspaces/ws_task_xxx/`, ensuring path containment and zero interference.
+- **Shared Git History**: Worktrees share the `.git` repository, avoiding the disk and network cost of full repository clones.
+- **Clean Pruning**: Removing a worktree cleanly unlinks the working tree without leaving dangling Git states.
 
-### 8. Why should Agent not contain all business logic?
-If the `Agent` orchestrator implemented task parsing, DAG cycle detection, SQLite persistence, tool validation, and CLI rendering, it would become an unmaintainable "God Object" violating the Single Responsibility Principle (SRP). Decoupling components into `PlanEngine`, `ApprovalManager`, `ToolRegistry`, and `WorkspaceManager` ensures each piece can be unit tested, audited for security vulnerabilities, and maintained independently.
+### 4. Why not let the LLM run Git directly?
+Allowing an LLM to execute raw Git commands (e.g., `git <user_command>`) is a severe security vulnerability:
+- **Shell Injection**: Arguments can contain command chaining tokens (`;`, `&&`, `|`) or shell escapes.
+- **Destructive Commands**: An LLM could run `git reset --hard`, `git clean -fdx`, or `git push --force`, destroying user commits or pushing broken code to remote repositories.
+- **Git Options Injection**: Arguments like `--exec`, `--upload-pack`, or `-c core.fsmonitor=...` can trigger arbitrary binary execution.
+Instead, KRIS exposes a **strictly typed application abstraction** (`GitManager`). The LLM cannot invoke Git directly; the host application validates all inputs and controls all Git operations.
 
-### 9. What is dependency injection?
-**Dependency injection (DI)** is a software engineering technique where an object receives its dependencies from an external caller rather than instantiating them internally. In KRIS AI, `Agent` receives its `Settings`, `AIProvider`, `ToolRegistry`, `PersistentMemory`, and `ApprovalManager` via constructor arguments. This eliminates hidden global state, enables mock providers during automated testing, and makes the architecture modular.
+### 5. Why reject dirty repositories?
+When a developer is working on a codebase, they often have uncommitted edits, staged files, or untracked scratch files in their working tree.
+- If KRIS were to branch or isolate against a dirty repository, there is a severe risk of stashing conflicts, merge anomalies, or losing uncommitted changes.
+- Automatically stashing or discarding user changes is unacceptable in professional developer tooling because it can lead to silent data loss.
+- Requiring a clean repository guarantees that the baseline commit is well-defined and that the user's work is never endangered.
 
-### 10. What is the difference between:
-- **Plan Generation**: The AI or planning engine analyzes the goal and decomposes it into a proposed DAG of steps in `DRAFT` status. Zero changes occur.
-- **Plan Approval**: An authorized human reviews the DAG and explicitly authorizes it (`APPROVED` status). Zero execution occurs; authorization state is updated.
-- **Plan Execution**: A controlled executor runs the approved steps in DAG dependency order within an isolated workspace or Git branch.
-- **Verification**: An automated engine (e.g. AST parser, test runner, integrity checker) evaluates the executed work against correctness criteria before changes are merged.
+### 6. Why must approval happen first?
+Planning and authorization are distinct security boundaries from execution:
+```text
+PLAN (Reasoning) → APPROVAL (Authorization) → ISOLATION (Sandboxing) → DEVELOPMENT (Execution)
+```
+Preparing Git isolation allocates filesystem resources, creates branches, and mounts worktrees. If isolation could be prepared without approval, an unapproved or rejected prompt could flood the filesystem with workspaces or pollute the repository's branch namespace. Enforcing approval first guarantees that only human-sanctioned goals receive execution resources.
+
+### 7. What is transactional rollback in Git isolation?
+Transactional rollback ensures that multi-step operations either succeed completely or leave no orphaned artifacts:
+- If KRIS creates branch `kris/task_abc` and then worktree mounting fails (e.g., disk full or permission error), KRIS catches the exception, checks `created_by_kris == True`, and deletes the branch it just created.
+- **Ownership Invariant**: KRIS tracks resource ownership. It only ever deletes resources created during the current transaction. Pre-existing branches and user files are NEVER deleted.
+
+### 8. What is the difference between Approval, Isolation, and Execution?
+- **Approval (`/approve`)**: A human authorization signal changing plan state to `APPROVED`. Mutates metadata only; zero filesystem or Git changes occur.
+- **Isolation (`/prepare`)**: A sandboxing operation that creates a Git branch and mounts a disposable worktree in `.kris/workspaces/`. Zero source code files are modified.
+- **Execution (Future Step 3)**: Controlled development tools modifying files strictly inside the isolated worktree under human supervision and automated verification.
 
 ---
 
 ### Example Interview Question & Answer
-**Question:** *How would you prevent an LLM from giving itself permission to execute a dangerous operation?*
+**Question:** *How would you architect a safe isolation boundary for an autonomous coding agent operating on a user's local repository?*
 
 **Architectural Answer:**
-> We enforce an asymmetric privilege architecture where the LLM is strictly an advisor, never an authorizer. The workflow enforces:
+> We isolate the agent using a four-layer defense-in-depth model:
 > 
 > ```text
-> LLM proposes structured action
->         ↓
-> Application validates schema & bounds
->         ↓
-> Security policy evaluates autonomy level
->         ↓
-> Human approval gate (CLI / authenticated UI)
->         ↓
-> Controlled executor performs action
+> 1. Human Approval Gate: Only human-authorized plans can initiate isolation.
+> 2. Clean Working Tree Verification: Refuses isolation if user has uncommitted changes.
+> 3. Deterministic Git Branching: Branches generated strictly as kris/task_<id>, with regex sanitization preventing argument injection.
+> 4. Git Worktree Path Sandboxing: Worktree mounted inside .kris/workspaces/ under strict path jail containment.
 > ```
 > 
-> Specifically:
-> 1. The LLM tool registry exposes no authorization or approval tools.
-> 2. The `ApprovalManager` explicitly blocks any approval request where the caller identity is an AI or automated entity (`PROHIBITED_APPROVERS`).
-> 3. Structured outputs or JSON payloads containing `"action": "approve"` are treated strictly as untrusted text and cannot alter state machine transitions.
-> 4. Only an explicit human operator command (`/approve <id>`) can transition a plan from `READY_FOR_APPROVAL` to `APPROVED`.
-> 5. Approval only changes authorization state; execution is handled by a separate, controlled execution engine in a subsequent step.
+> Key Invariants:
+> - **The LLM never runs Git directly**: All operations flow through a controlled Python API (`GitManager`) with zero shell execution (`shell=True`).
+> - **Zero Code Modification at Isolation Time**: Preparing isolation sets up the sandbox (`READY_FOR_DEVELOPMENT`); code modifications are deferred to dedicated development tools.
+> - **Transactional Rollback**: If workspace mounting fails, KRIS automatically rolls back only the branches it created, preserving all user work.
+> - **Main Branch Armor**: Protected branches (`main`, `master`, `HEAD`) cannot be deleted, checked out over, or rewritten.
+

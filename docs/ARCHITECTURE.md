@@ -265,4 +265,130 @@ In KRIS AI, calling `approve(plan_id)` strictly changes authorization state:
 
 > **CRITICAL CONCEPT**: Human approval authorizes a plan; it does not execute the plan.
 `PLAN ≠ EXECUTION` and `APPROVAL ≠ EXECUTION`.
-Execution is strictly reserved for subsequent controlled phases (Phase 4 Step 2: Git Isolation).
+Execution is strictly reserved for subsequent controlled phases.
+
+---
+
+## 6. Git Isolation Architecture (Phase 4 Step 2)
+
+### 6.1 Purpose & Motivation
+Phase 4 Step 2 creates a structural safety boundary between the user's primary repository workspace and any future KRIS development operations. When a plan is authorized, KRIS must never develop code directly inside the user's active working directory. Doing so would risk clobbering uncommitted user edits, causing merge conflicts, or making uncontrolled changes.
+
+Instead, Git Isolation provisions a dedicated Git branch and a linked Git Worktree residing in `.kris/workspaces/`.
+
+```text
+APPROVED PLAN
+      │
+      ▼
+Repository Safety Check (Clean working tree required)
+      │
+      ▼
+Create Isolated Branch (kris/task_<task_id>)
+      │
+      ▼
+Create Disposable Worktree (.kris/workspaces/ws_task_<task_id>/)
+      │
+      ▼
+Persist GitIsolationContext (Durable SQLite tracking)
+      │
+      ▼
+READY_FOR_DEVELOPMENT
+```
+
+### 6.2 Component Architecture
+
+```text
+                                Agent Orchestrator
+                                        │
+                                        ▼
+                               GitIsolationManager
+                                        │
+             ┌──────────────────────────┴──────────────────────────┐
+             ▼                                                     ▼
+        GitManager                                     DisposableWorkspaceManager
+  (Strict Git Abstraction)                                (Path-Jailed Directory)
+             │                                                     │
+             ▼                                                     ▼
+    Repository & Branch                                      Worktree Path
+ (git.Repo / kris/task_...)                             (.kris/workspaces/ws_...)
+```
+
+1. [`GitManager`](file:///d:/Kris%20AI/app/git/manager.py): Wraps Git operations behind a strictly typed Python abstraction (`GitPython`). Exposes only safe, deterministic operations. Never permits raw command strings or arbitrary shell invocations.
+2. [`DisposableWorkspaceManager`](file:///d:/Kris%20AI/app/workspace/disposable.py): Allocates and manages isolated directories inside `.kris/workspaces/` with strict path jailing and lifecycle tracking.
+3. [`GitIsolationManager`](file:///d:/Kris%20AI/app/git/isolation.py): Coordinates repository verification, branch creation, worktree mounting, transactional rollback, and SQLite persistence.
+4. [`GitIsolationContext`](file:///d:/Kris%20AI/app/git/models.py): Strongly typed dataclass recording task ID, plan ID, branch name, workspace ID, workspace path, lifecycle status, and creation timestamps.
+
+### 6.3 Why Git Worktrees?
+A **Git worktree** allows multiple working directories to be attached to the same repository simultaneously, with each worktree checking out a different branch:
+
+```text
+main repository (D:\Kris AI)
+      │
+      ├── active branch: master (User's active work remains pristine)
+      │
+      └── worktree: .kris/workspaces/ws_task_xxx/
+                └── branch: kris/task_xxx (KRIS isolated workspace)
+```
+
+**Benefits of Worktrees over Simple Directory Copies:**
+- **Full Git History**: The worktree shares the `.git` object store of the parent repository without duplicating Git metadata.
+- **True Isolation**: Modifications made in the worktree do not appear in `git status` of the primary working tree.
+- **Fast Allocation**: Worktree creation takes milliseconds and requires minimal disk overhead.
+- **Clean Teardown**: `git worktree remove` cleanly unlinks the workspace and prunes administrative metadata without leaving dangling references.
+
+### 6.4 Pre-Flight Repository Safety Invariants
+Before Git Isolation will create a branch or mount a worktree, `GitIsolationManager` verifies:
+1. **Target Directory is a Git Repository**: If the project root has no `.git` folder, raises `RepositoryNotFoundError`. KRIS never initializes Git or modifies untracked repositories automatically.
+2. **Clean Working Tree**: If the repository has uncommitted changes (staged, modified, or untracked user files), raises `RepositoryDirtyError`. KRIS **NEVER** automatically stashes, resets, cleans, or discards user work. The user must explicitly commit or stash their work first.
+
+### 6.5 Deterministic Branch Generation & Security Validation
+Branch names are generated from trusted task identifiers, not untrusted user descriptions:
+- **Pattern**: `kris/task_<clean_task_id>`
+- **Sanitization**: Strips any prefix like `task_`, removes invalid characters, and validates against `^kris/task_[a-zA-Z0-9_-]{1,64}$`.
+- **Injection Defense**: Rejects any branch containing `..`, `;`, `&`, `|`, `$`, `\`, whitespace, or leading dashes (`--force`).
+- **Collision Prevention**: If a branch already exists for a task, isolation halts with `BranchExistsError` rather than silently overwriting or reusing it.
+- **Main Branch Protection**: Hardcoded guards prevent deletion, checkout, or modification of protected branches: `main`, `master`, `develop`, `trunk`, and `HEAD`.
+
+### 6.6 Isolation Lifecycle State Machine
+```text
+NOT_STARTED
+    │
+    ▼
+BRANCH_CREATED
+    │
+    ▼
+WORKSPACE_CREATED
+    │
+    ▼
+READY_FOR_DEVELOPMENT
+    │
+    ├── cleanup() ──► CLEANED
+    └── failure   ──► FAILED
+```
+
+- `NOT_STARTED`: Initial state prior to isolation setup.
+- `BRANCH_CREATED`: Safe Git branch created in local repository.
+- `WORKSPACE_CREATED`: Disposable worktree directory allocated.
+- `READY_FOR_DEVELOPMENT`: Worktree successfully attached to the branch; ready for controlled development.
+- `FAILED`: Failure encountered during setup; transactional rollback triggered.
+- `CLEANED`: Worktree unlinked and removed.
+
+### 6.7 Transactional Failure Recovery
+Isolation is designed to be transactional:
+- If branch creation succeeds but worktree mounting fails:
+  - The system checks `created_by_kris == True`.
+  - Automatically cleans up the newly created KRIS branch.
+  - Leaves the repository in its original clean state.
+- **Pre-existing branches are NEVER deleted**: If a branch was not created by KRIS during the current operation, it is never touched.
+
+### 6.8 The Isolation Security Invariant
+```text
+APPROVAL ≠ ISOLATION ≠ DEVELOPMENT ≠ COMMIT ≠ MERGE
+```
+- `/prepare` provisions the branch and worktree.
+- It **NEVER** modifies source code.
+- It **NEVER** commits code.
+- It **NEVER** merges code into `main`.
+- It **NEVER** runs tests or executes programs.
+Source code modification is strictly deferred to Phase 4 Step 3 (Controlled Development Tools).
+

@@ -2,11 +2,11 @@
 
 Inspired by the concept of JARVIS, **KRIS AI** is a long-term personal AI assistant engineering project. The objective is to build a reliable, modular, secure, and personalized assistant through deliberate, incremental phases.
 
-This repository implements **Phase 1: Minimal AI Core**, **Phase 2: Real AI Provider & Structured Tool Calling**, **Phase 3: Persistent Memory, Multi-Provider Architecture, Planning, Workspace & Controlled Autonomy**, the **Foundation Hardening Phase**, and **Phase 4 Step 1: Controlled Autonomous Developer (Task → Plan → Approval Gate)**.
+This repository implements **Phase 1: Minimal AI Core**, **Phase 2: Real AI Provider & Structured Tool Calling**, **Phase 3: Persistent Memory, Multi-Provider Architecture, Planning, Workspace & Controlled Autonomy**, the **Foundation Hardening Phase**, **Phase 4 Step 1: Controlled Autonomous Developer (Task → Plan → Approval Gate)**, and **Phase 4 Step 2: Git Isolation**.
 
 ---
 
-## Architecture (Phase 4 Step 1)
+## Architecture (Phase 4 Step 2)
 
 ```text
 USER TASK (/plan <task>)
@@ -33,7 +33,14 @@ Human Approval Gate (CLI)
    └── /approve <plan_id>  ──► State: APPROVED (Zero execution occurred yet)
                                  │
                                  ▼
-                     (Future Phase 4 Step 2: Git Isolation)
+                     Git Isolation (/prepare <plan_id>)
+                     ├── 1. Repository Safety Check (Refuses dirty working tree)
+                     ├── 2. Deterministic Branch Creation (kris/task_<task_id>)
+                     ├── 3. Disposable Worktree Isolation (.kris/workspaces/ws_...)
+                     └── 4. Isolation Context Persistence (READY_FOR_DEVELOPMENT)
+                                 │
+                                 ▼
+                     (Future Phase 4 Step 3: Controlled Development Tools)
 ```
 
 ### End-to-End Orchestration & Runtime Boundary
@@ -99,9 +106,17 @@ The system strictly enforces a **deny-by-default execution boundary**:
 
 ---
 
-## Current Capabilities (Phase 4 Step 1)
+## Current Capabilities (Phase 4 Step 2)
 
-- **Controlled Autonomy & Human Approval Gate**:
+- **Git Isolation & Disposable Worktrees (Phase 4 Step 2)**:
+  - Controlled Git Abstraction (`GitManager`): Safe wrapper around `GitPython` exposing narrowly defined operations (`detect_repository`, `get_repository_status`, `create_branch`, `create_worktree`, `remove_worktree`). Zero arbitrary command execution or raw shell strings.
+  - Strict Repository Safety: Refuses to prepare isolation if uncommitted user changes exist, protecting existing user work without automatically stashing, resetting, or discarding files.
+  - Branch Injection Defense: Deterministically generates branches matching `kris/task_<task_id>` and validates against `^kris/task_[a-zA-Z0-9_-]{1,64}$`, neutralizing traversal tokens (`..`), semicolons (`;`), flags (`--force`), and whitespace.
+  - Main Branch Protection: Hardcoded guards permanently protect `main`, `master`, `develop`, `trunk`, and `HEAD` from deletion or force checkout.
+  - Git Worktree Sandboxing: Creates dedicated git worktrees inside `.kris/workspaces/ws_task_<id>/` linked to the isolated branch, completely insulating the user's primary working tree from development actions.
+  - Transactional Rollback: If worktree creation fails, KRIS automatically cleans up KRIS-created branches (`created_by_kris=True`) while strictly preserving pre-existing user branches.
+  - Persistent Isolation Context (`GitIsolationContext`): Durable tracking of plan, task, branch, workspace ID, workspace path, and lifecycle status (`READY_FOR_DEVELOPMENT`).
+- **Controlled Autonomy & Human Approval Gate (Phase 4 Step 1)**:
   - Task Intake (`UserTask`): Structured domain representation with UUID generation, untrusted input containment, and persistent tracking.
   - Plan Generation (`PlanEngine.generate_plan`): 6-step engineering DAG decomposition with dependencies.
   - Plan Validation (`PlanEngine.validate_plan`): Depth-First Search cycle detection, empty plan rejection, duplicate step ID rejection, and dependency validation.
@@ -112,6 +127,8 @@ The system strictly enforces a **deny-by-default execution boundary**:
   - `/plans`: Lists all active registered plans and their approval states.
   - `/approve <plan_id>`: Authorizes a plan with explicit confirmation: `"No execution has occurred yet."`
   - `/reject <plan_id>`: Rejects a plan with explicit confirmation: `"No execution occurred."`
+  - `/prepare <plan_id>`: Prepares Git isolation (branch + disposable worktree) for an approved plan.
+  - `/isolation <plan_id>`: Displays active Git isolation details (branch, worktree path, status).
   - Standard conversation (`hello`, `what time is it?`, `exit`, `quit`).
 - **Orchestration Engine**: Core `Agent` managing input sanitization, conversation tracking, provider dispatch, duplicate tool detection, and bounded tool loops.
 - **Persistent Memory Subsystem**: SQLite-backed storage (`SQLitePersistentMemory`) partitioned into conversations, user preferences, tasks, and system logs with bounded limits and secret scrubbing.
@@ -131,8 +148,8 @@ The system strictly enforces a **deny-by-default execution boundary**:
 ## Explicit Limitations
 
 In accordance with our step-by-step roadmap, the following capabilities are **intentionally not yet implemented**:
-- **No Autonomous Execution Yet**: Calling `/approve` authorizes the plan; execution is deferred to Phase 4 Step 2 (Git Isolation).
-- **No Git Branching / Commits / PRs**: Deferred to Phase 4 Step 2.
+- **No Autonomous File Modification Yet**: Calling `/prepare` creates the isolated branch and worktree; editing or generating source code inside the workspace is deferred to Phase 4 Step 3 (Controlled Development Tools).
+- **No Git Commits / Merges / PRs**: Isolation prepares the workspace only; committing, merging, or deploying changes is strictly prohibited in this phase.
 - **No Voice I/O**: No speech-to-text (STT) or text-to-speech (TTS) engines.
 - **No Vector Embeddings / Semantic Search**: Persistent storage is relational SQLite; semantic vector databases are deferred to future phases.
 - **No Computer Control**: Zero arbitrary shell access, no mouse/keyboard automation.
@@ -147,9 +164,10 @@ In accordance with our step-by-step roadmap, the following capabilities are **in
 ### 1. Prerequisites
 - **Python**: Python 3.11.x
 - **OS**: Windows (PowerShell) / Linux / macOS
+- **Git**: Git 2.30+ installed on host
 
 ### 2. Environment Setup
-The project uses standard Python `venv` with zero third-party AI framework bloat:
+The project uses standard Python `venv` with minimal dependencies (`python-dotenv`, `gitpython`):
 
 ```powershell
 # Create virtual environment (already set up in workspace)
@@ -158,7 +176,7 @@ python -m venv venv
 # Activate on Windows PowerShell
 .\venv\Scripts\Activate.ps1
 
-# Install baseline dependencies (python-dotenv)
+# Install baseline dependencies
 .\venv\Scripts\pip.exe install -r requirements.txt
 ```
 
@@ -191,17 +209,18 @@ Launch the interactive terminal interface:
 .\venv\Scripts\python.exe -m app.main
 ```
 
-Try planning commands:
+Try planning and isolation commands:
 ```text
 /plan Implement user authentication
 /plans
 /approve plan_xxx
-/reject plan_xxx
+/prepare plan_xxx
+/isolation plan_xxx
 ```
 Or standard conversational queries: `hello`, `what time is it?`, or `exit`.
 
 ### 5. Running Automated Tests
-Run the entire 289-test suite (completely offline, zero API keys required):
+Run the entire 324-test suite (completely offline, zero API keys required):
 
 ```powershell
 .\venv\Scripts\python.exe -m unittest discover -s tests -v
@@ -211,10 +230,11 @@ Run the entire 289-test suite (completely offline, zero API keys required):
 
 ## Project Documentation
 - [`docs/ARCHITECTURE.md`](file:///d:/Kris%20AI/docs/ARCHITECTURE.md): Simple analogies and deep technical specifications for every component.
-- [`docs/LEARNING_GUIDE.md`](file:///d:/Kris%20AI/docs/LEARNING_GUIDE.md): Code trace for `/plan` and `hello`, file-by-file directory guide, and library breakdowns.
-- [`docs/SECURITY.md`](file:///d:/Kris%20AI/docs/SECURITY.md): Autonomy levels, human approval security boundary, and defensive safeguards.
+- [`docs/LEARNING_GUIDE.md`](file:///d:/Kris%20AI/docs/LEARNING_GUIDE.md): Code trace for `/prepare`, `/plan` and `hello`, file-by-file directory guide, and library breakdowns.
+- [`docs/SECURITY.md`](file:///d:/Kris%20AI/docs/SECURITY.md): Autonomy levels, human approval security boundary, Git isolation boundaries, and defensive safeguards.
 - [`docs/PHASE_1_REPORT.md`](file:///d:/Kris%20AI/docs/PHASE_1_REPORT.md): Full Phase 1 audit and milestone completion report.
 - [`docs/PHASE_2_REPORT.md`](file:///d:/Kris%20AI/docs/PHASE_2_REPORT.md): Phase 2 implementation, real provider integration, argument validation, and security audit report.
 - [`docs/PHASE_3_REPORT.md`](file:///d:/Kris%20AI/docs/PHASE_3_REPORT.md): Phase 3 report covering persistent memory, router, local AI, planning, workspace security, verification, and deep interview notes.
 - [`docs/FOUNDATION_HARDENING_REPORT.md`](file:///d:/Kris%20AI/docs/FOUNDATION_HARDENING_REPORT.md): Foundation Hardening milestone report covering runtime persistent memory wiring, disposable task workspaces, containment proofs, and interview notes.
 - [`docs/PHASE_4_STEP_1_REPORT.md`](file:///d:/Kris%20AI/docs/PHASE_4_STEP_1_REPORT.md): Phase 4 Step 1 milestone report covering controlled autonomy, task intake, plan validation, approval manager, and human security boundary.
+- [`docs/PHASE_4_STEP_2_REPORT.md`](file:///d:/Kris%20AI/docs/PHASE_4_STEP_2_REPORT.md): Phase 4 Step 2 milestone report covering Git isolation, safe branch generation, worktree sandboxing, and non-execution invariant.
