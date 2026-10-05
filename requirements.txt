@@ -1,2 +1,5 @@
 # Core configuration and environment management
 python-dotenv>=1.0.0
+
+# Git repository isolation abstraction
+gitpython>=3.1.40
