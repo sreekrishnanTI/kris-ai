@@ -12,6 +12,13 @@ import sys
 from typing import Callable, Optional
 
 from app.core.agent import Agent, AgentResponse
+from app.git.exceptions import (
+    BranchExistsError,
+    GitIsolationError,
+    PlanNotApprovedError,
+    RepositoryDirtyError,
+    RepositoryNotFoundError,
+)
 from app.planning.approval import ApprovalError
 from app.planning.models import Plan, PlanStatus
 
@@ -161,10 +168,11 @@ class CLI:
                 self._output_fn("\nNo plans currently registered.\n")
                 return True
 
+            divider = "=" * 40
             lines = [
-                "━━━━━━━━━━━━━━━━━━━━━━━━━━━━",
+                divider,
                 "ACTIVE PLANS",
-                "━━━━━━━━━━━━━━━━━━━━━━━━━━━━",
+                divider,
             ]
             for p in plans:
                 lines.append(f"[{p.id}] {p.goal[:40]} | Status: {p.status.value.upper()} | Steps: {len(p.tasks)}")
@@ -204,6 +212,58 @@ class CLI:
                 self._output_fn(f"\nUnexpected rejection error: {exc}\n")
             return True
 
+        elif cmd == "/prepare":
+            if not arg:
+                self._output_fn("\nUsage: /prepare <plan_id>\nExample: /prepare plan_123\n")
+                return True
+
+            try:
+                ctx = self._agent.prepare_isolation(arg)
+                task_label = ctx.metadata.get("goal") or ctx.task_id
+                lines = [
+                    "Git isolation prepared.",
+                    "",
+                    f"Plan: {ctx.plan_id}",
+                    f"Task: {task_label}",
+                    f"Branch: {ctx.branch_name}",
+                    f"Workspace: {ctx.workspace_path}",
+                    f"Status: {ctx.isolation_status.value.upper()}",
+                ]
+                self._output_fn("\n" + "\n".join(lines) + "\n")
+            except (PlanNotApprovedError, RepositoryDirtyError, RepositoryNotFoundError, BranchExistsError, GitIsolationError) as exc:
+                self._output_fn(f"\nIsolation failed: {exc}\n")
+            except Exception as exc:
+                self._output_fn(f"\nUnexpected isolation error: {exc}\n")
+            return True
+
+        elif cmd == "/isolation":
+            if not arg:
+                self._output_fn("\nUsage: /isolation <plan_id>\nExample: /isolation plan_123\n")
+                return True
+
+            ctx = self._agent.get_isolation_context(arg)
+            if not ctx:
+                self._output_fn(f"\nNo isolation context found for plan '{arg}'.\n")
+                return True
+
+            divider = "=" * 40
+            lines = [
+                divider,
+                "GIT ISOLATION DETAILS",
+                divider,
+                "",
+                f"Plan ID: {ctx.plan_id}",
+                f"Task ID: {ctx.task_id}",
+                f"Branch: {ctx.branch_name}",
+                f"Workspace ID: {ctx.workspace_id}",
+                f"Workspace Path: {ctx.workspace_path}",
+                f"Status: {ctx.isolation_status.value.upper()}",
+                f"Created: {ctx.created_at}",
+                divider,
+            ]
+            self._output_fn("\n" + "\n".join(lines) + "\n")
+            return True
+
         else:
             self._output_fn(
                 f"\nUnknown command: '{cmd}'. Available commands:\n"
@@ -211,6 +271,8 @@ class CLI:
                 "  /plans                    - List all active plans\n"
                 "  /approve <plan_id>        - Authorize a ready plan (No execution occurs)\n"
                 "  /reject <plan_id>         - Reject a proposed plan\n"
+                "  /prepare <plan_id>        - Prepare Git isolation for an approved plan\n"
+                "  /isolation <plan_id>      - View Git isolation details for a plan\n"
             )
             return True
 

@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from typing import Any, Optional
 
 from app.core.config import Settings, get_settings
+from app.git import GitIsolationManager, GitIsolationContext
 from app.memory.base import BasePersistentMemory
 from app.memory.short_term import ShortTermMemory
 from app.planning.approval import ApprovalManager
@@ -93,6 +94,7 @@ class Agent:
         persistent_memory: Optional[BasePersistentMemory] = None,
         scope: Optional[Any] = None,
         approval_manager: Optional[ApprovalManager] = None,
+        isolation_manager: Optional[GitIsolationManager] = None,
     ) -> None:
         """Initialize the Agent with dependency injection.
         
@@ -105,6 +107,7 @@ class Agent:
             persistent_memory: Optional persistent database backend (e.g. SQLitePersistentMemory).
             scope: Optional PermissionScope constraining tools, projects, and permissions.
             approval_manager: Optional ApprovalManager coordinating task planning and human authorization.
+            isolation_manager: Optional GitIsolationManager coordinating Git branch and worktree isolation.
         """
         self.settings: Settings = settings if settings is not None else get_settings()
         self.provider: AIProvider = (
@@ -136,6 +139,7 @@ class Agent:
             if approval_manager is not None
             else ApprovalManager(persistent_memory=self.persistent_memory)
         )
+        self.isolation_manager: Optional[GitIsolationManager] = isolation_manager
 
     def create_task(
         self,
@@ -178,6 +182,23 @@ class Agent:
     def list_plans(self) -> list[Plan]:
         """Return all tracked plans."""
         return self.approval_manager.list_plans()
+
+    def prepare_isolation(self, plan_id: str) -> GitIsolationContext:
+        """Prepare Git isolation (branch + disposable worktree) for an approved plan."""
+        if not self.isolation_manager:
+            raise RuntimeError("Git isolation manager is not configured on this agent.")
+        return self.isolation_manager.prepare_isolation(plan_id)
+
+    def get_isolation_context(self, plan_id: str) -> Optional[GitIsolationContext]:
+        """Retrieve existing Git isolation context for a plan."""
+        if not self.isolation_manager:
+            return None
+        return self.isolation_manager.get_isolation_context(plan_id)
+
+    def cleanup_isolation(self, plan_id: str, force: bool = False) -> None:
+        """Safely clean up disposable worktree for a plan."""
+        if self.isolation_manager:
+            self.isolation_manager.cleanup_isolation(plan_id, force=force)
 
     def build_context(self, user_input: str = "") -> list[Message]:
         """Construct provider message context combining durable memory and short-term dialogue.

@@ -89,7 +89,20 @@ def create_agent(settings: Optional[Settings] = None) -> Agent:
     from app.planning.approval import ApprovalManager
     approval_manager = ApprovalManager(persistent_memory=persistent_memory)
 
-    # 7. Agent Orchestrator
+    # 7. Git Abstraction & Workspace Isolation
+    from app.git import GitManager, GitIsolationManager
+    from app.workspace.disposable import DisposableWorkspaceManager
+
+    git_manager = GitManager(project_root=PROJECT_ROOT)
+    workspace_manager = DisposableWorkspaceManager(parent_root=PROJECT_ROOT)
+    isolation_manager = GitIsolationManager(
+        git_manager=git_manager,
+        workspace_manager=workspace_manager,
+        approval_manager=approval_manager,
+        persistent_memory=persistent_memory,
+    )
+
+    # 8. Agent Orchestrator
     return Agent(
         provider=provider,
         memory=memory,
@@ -98,6 +111,7 @@ def create_agent(settings: Optional[Settings] = None) -> Agent:
         persistent_memory=persistent_memory,
         scope=scope,
         approval_manager=approval_manager,
+        isolation_manager=isolation_manager,
     )
 
 
