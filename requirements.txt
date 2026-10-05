@@ -1,0 +1,2 @@
+# Core configuration and environment management
+python-dotenv>=1.0.0
