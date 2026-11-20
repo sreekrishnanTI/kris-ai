@@ -12,6 +12,7 @@ import sys
 from typing import Callable, Optional
 
 from app.core.agent import Agent, AgentResponse
+from app.core.logging import get_logger
 from app.git.exceptions import (
     BranchExistsError,
     GitIsolationError,
@@ -19,8 +20,10 @@ from app.git.exceptions import (
     RepositoryDirtyError,
     RepositoryNotFoundError,
 )
+from app.memory.base import scrub_secrets
 from app.planning.approval import ApprovalError
 from app.planning.models import Plan, PlanStatus
+
 
 
 def _detect_color_support() -> bool:
@@ -30,6 +33,9 @@ def _detect_color_support() -> bool:
     if os.getenv("TERM") == "dumb":
         return False
     return hasattr(sys.stdout, "isatty") and sys.stdout.isatty()
+
+
+logger = get_logger("cli")
 
 
 class CLI:
@@ -135,21 +141,180 @@ class CLI:
 
         return "\n".join(lines)
 
+    @classmethod
+    def format_status_display(cls, status: dict[str, Any]) -> str:
+        """Format system diagnostics dictionary for clean terminal presentation."""
+        divider = "=" * 40
+        lines = [
+            divider,
+            "KRIS AI - SYSTEM STATUS",
+            divider,
+            "",
+            "AI PROVIDER & MODEL:",
+            f"  Provider:              {status.get('provider', 'unknown')}",
+            f"  Model:                 {status.get('model', 'unknown')}",
+            f"  Effective Timeout:     {status.get('timeout_display', 'unknown')}",
+            f"  Configuration Status:  {status.get('configuration_status', 'unknown')}",
+            f"  Reachability Status:   {status.get('reachability_status', 'unknown')}",
+            "",
+            "MEMORY SUBSYSTEMS:",
+            f"  Short-Term Memory:     {status.get('short_term_memory', 'unknown')}",
+            f"  Persistent Memory:     {status.get('persistent_memory', 'unknown')}",
+            "",
+            "DEVELOPMENT & GIT ISOLATION:",
+        ]
+        dev_status = status.get("development", {})
+        if dev_status and dev_status.get("active_plan_id"):
+            lines.append(f"  Active Plan:           {dev_status['active_plan_id']} ({dev_status.get('plan_status', 'UNKNOWN')})")
+            if dev_status.get("branch"):
+                lines.append(f"  Isolation Branch:      {dev_status['branch']}")
+            if dev_status.get("workspace"):
+                lines.append(f"  Isolation Workspace:   {dev_status['workspace']}")
+        else:
+            lines.append("  Active Plan:           none (no active plan)")
+
+        lines.extend(["", divider])
+        return "\n".join(lines)
+
+    @classmethod
+    def format_workspaces_display(cls, items: list[dict[str, Any]]) -> str:
+        """Format disposable workspace inventory into a structured table."""
+        divider = "=" * 80
+        thin_divider = "-" * 80
+        lines = [
+            divider,
+            "DISPOSABLE WORKSPACES INVENTORY",
+            divider,
+        ]
+
+        if not items:
+            lines.append("No disposable workspaces found.")
+            lines.append(divider)
+            return "\n".join(lines)
+
+        lines.append(
+            f"{'Workspace ID':<36} {'Plan ID':<18} {'Status':<10} {'Active':<8} {'Files':<6} {'Size':<10} {'Eligibility'}"
+        )
+        lines.append(thin_divider)
+
+        eligible_count = 0
+        protected_count = 0
+        unknown_count = 0
+
+        for item in items:
+            ws_id = item.get("workspace_id", "")
+            plan = item.get("plan_id") or "none"
+            status = str(item.get("lifecycle_state", "unknown")).upper()
+            active = "[YES]" if item.get("is_active") else "no"
+            files = str(item.get("file_count") if item.get("file_count") is not None else "-")
+            size = str(item.get("size_display", "unknown"))
+            eligibility = str(item.get("eligibility", "unknown"))
+
+            if eligibility == "eligible":
+                eligible_count += 1
+            elif eligibility == "protected":
+                protected_count += 1
+            else:
+                unknown_count += 1
+
+            lines.append(
+                f"{ws_id:<36} {plan:<18} {status:<10} {active:<8} {files:<6} {size:<10} {eligibility}"
+            )
+
+        lines.append(divider)
+        lines.append(
+            f"Total: {len(items)} | Eligible: {eligible_count} | Protected: {protected_count} | Unknown: {unknown_count}"
+        )
+        lines.append("Use /cleanup <target> or /cleanup --orphans to clean eligible workspaces.")
+        lines.append(divider)
+        return "\n".join(lines)
+
+    @classmethod
+    def format_help_display(cls) -> str:
+        """Format comprehensive command reference for terminal presentation."""
+        divider = "=" * 40
+        lines = [
+            divider,
+            "KRIS AI - COMMAND REFERENCE",
+            divider,
+            "",
+            "CONVERSATIONAL USAGE:",
+            "  Type any query or prompt to interact with the assistant.",
+            "",
+            "PLANNING COMMANDS:",
+            "  /plan <task description>  - Create and preview a new development plan",
+            "  /plans                    - List all active plans and their statuses",
+            "  /approve <plan_id>        - Authorize a ready plan (No execution occurs)",
+            "  /reject <plan_id> [reason]- Reject a proposed plan",
+            "",
+            "DEVELOPMENT & GIT ISOLATION:",
+            "  /prepare <plan_id>        - Prepare Git branch and disposable worktree isolation",
+            "  /isolation <plan_id>      - View Git isolation details for a plan",
+            "  /develop [plan_id]        - Set or view active development context",
+            "  /execute <plan_id> [step] - Execute approved plan step with human confirmation",
+            "  /step <plan_id>           - View plan steps and lifecycle states",
+            "  /diff [plan_id]           - Inspect worktree diff of changes made by KRIS",
+            "  /workspaces               - Inventory disposable workspaces, sizes, and cleanup eligibility",
+            "  /cleanup <target|--orphans> - Safely clean up eligible disposable workspaces",
+            "",
+            "DIAGNOSTIC COMMANDS:",
+            "  /status                   - Inspect runtime configuration, provider status, and memory",
+            "  /help                     - Display this command reference guide",
+            "",
+            "SESSION COMMANDS:",
+            "  exit, quit                - Terminate the interactive CLI session",
+            divider,
+        ]
+        return "\n".join(lines)
+
+    def _get_custom_secrets(self) -> list[str]:
+        """Safely extract custom secret values to scrub from error outputs."""
+        secrets: list[str] = []
+        try:
+            api_key = getattr(self._agent.settings, "ai_api_key", None)
+            if api_key and isinstance(api_key, str) and len(api_key.strip()) >= 6:
+                secrets.append(api_key.strip())
+        except Exception:
+            pass
+        return secrets
+
+    def _format_command_error(self, prefix: str, exc: Any) -> None:
+        """Render scrubbed exception diagnostics to the output stream."""
+        custom_secrets = self._get_custom_secrets()
+        clean_msg = scrub_secrets(str(exc), custom_secrets=custom_secrets)
+        self._output_fn(f"\n{prefix}: {clean_msg}\n")
+
     def handle_command(self, command_line: str) -> bool:
-        """Parse and execute slash commands for planning and human authorization.
+        """Parse and execute slash commands for planning, isolation, and diagnostics.
         
         Returns:
             bool: True if command was handled, False if input is standard conversation.
         """
         trimmed = command_line.strip()
-        if not trimmed.startswith("/"):
+        if not (trimmed.startswith("/") or trimmed.lower() == "help"):
             return False
 
         parts = trimmed.split(maxsplit=1)
-        cmd = parts[0].lower()
+        raw_cmd = parts[0].lower()
+        cmd = "/help" if raw_cmd == "help" else raw_cmd
         arg = parts[1].strip() if len(parts) > 1 else ""
 
-        if cmd == "/plan":
+        if cmd in {"/help", "help"}:
+            self._output_fn("\n" + self.format_help_display() + "\n")
+            return True
+
+        elif cmd == "/status":
+            try:
+                if hasattr(self._agent, "get_system_status") and callable(self._agent.get_system_status):
+                    status_data = self._agent.get_system_status()
+                    self._output_fn("\n" + self.format_status_display(status_data) + "\n")
+                else:
+                    self._output_fn("\nSystem status is not available on this agent.\n")
+            except Exception as exc:
+                self._format_command_error("Failed to retrieve system status", exc)
+            return True
+
+        elif cmd == "/plan":
             if not arg:
                 self._output_fn("\nUsage: /plan <task description>\nExample: /plan Add authentication to the project\n")
                 return True
@@ -159,7 +324,7 @@ class CLI:
                 rendered = self.format_plan_display(plan)
                 self._output_fn(f"\n{rendered}\n")
             except Exception as exc:
-                self._output_fn(f"\nFailed to create plan: {exc}\n")
+                self._format_command_error("Failed to create plan", exc)
             return True
 
         elif cmd == "/plans":
@@ -188,9 +353,9 @@ class CLI:
                 approved_plan = self._agent.approve_plan(arg, approver="human_user")
                 self._output_fn(f"\nPlan {approved_plan.id} approved.\n\nNo execution has occurred yet.\n")
             except ApprovalError as exc:
-                self._output_fn(f"\nApproval failed: {exc}\n")
+                self._format_command_error("Approval failed", exc)
             except Exception as exc:
-                self._output_fn(f"\nUnexpected approval error: {exc}\n")
+                self._format_command_error("Unexpected approval error", exc)
             return True
 
         elif cmd == "/reject":
@@ -207,9 +372,9 @@ class CLI:
                 rejected_plan = self._agent.reject_plan(plan_id, reason=reason, rejecter="human_user")
                 self._output_fn(f"\nPlan {rejected_plan.id} rejected.\nNo execution occurred.\n")
             except ApprovalError as exc:
-                self._output_fn(f"\nRejection failed: {exc}\n")
+                self._format_command_error("Rejection failed", exc)
             except Exception as exc:
-                self._output_fn(f"\nUnexpected rejection error: {exc}\n")
+                self._format_command_error("Unexpected rejection error", exc)
             return True
 
         elif cmd == "/prepare":
@@ -231,9 +396,9 @@ class CLI:
                 ]
                 self._output_fn("\n" + "\n".join(lines) + "\n")
             except (PlanNotApprovedError, RepositoryDirtyError, RepositoryNotFoundError, BranchExistsError, GitIsolationError) as exc:
-                self._output_fn(f"\nIsolation failed: {exc}\n")
+                self._format_command_error("Isolation failed", exc)
             except Exception as exc:
-                self._output_fn(f"\nUnexpected isolation error: {exc}\n")
+                self._format_command_error("Unexpected isolation error", exc)
             return True
 
         elif cmd == "/isolation":
@@ -264,6 +429,180 @@ class CLI:
             self._output_fn("\n" + "\n".join(lines) + "\n")
             return True
 
+        elif cmd == "/develop":
+            if not arg:
+                active_plan = self._agent.get_active_plan()
+                if not active_plan:
+                    self._output_fn("\nNo plan is currently active for development.\nUse: /develop <plan_id> or /prepare <plan_id>\n")
+                    return True
+                ctx = self._agent.get_isolation_context(active_plan.id)
+                ws_path = ctx.workspace_path if ctx else "Unknown"
+                self._output_fn(
+                    f"\nActive Development Context:\n"
+                    f"Plan ID: {active_plan.id}\n"
+                    f"Goal: {active_plan.goal}\n"
+                    f"Workspace: {ws_path}\n"
+                )
+                return True
+
+            try:
+                self._agent.set_active_plan(arg)
+                plan = self._agent.get_active_plan()
+                goal_str = f": {plan.goal}" if plan else ""
+                self._output_fn(f"\nActive development context set to plan '{arg}'{goal_str}\n")
+            except Exception as exc:
+                self._format_command_error("Failed to set active development plan", exc)
+            return True
+
+        elif cmd == "/execute":
+            if not arg:
+                self._output_fn("\nUsage: /execute <plan_id> [step_id]\n")
+                return True
+
+            parts = arg.split(maxsplit=1)
+            target_plan_id = parts[0].strip()
+            target_step_id = parts[1].strip() if len(parts) > 1 else None
+
+            orchestrator = getattr(self._agent, "orchestrator", None)
+            if not orchestrator:
+                self._output_fn("\nError: Development orchestrator is not initialized.\n")
+                return True
+
+            def cli_confirmation_callback(conf: Any) -> bool:
+                self._output_fn(
+                    f"\n[ACTION CONFIRMATION REQUIRED]\n"
+                    f"Plan ID: {conf.plan_id}\n"
+                    f"Step ID: {conf.step_id}\n"
+                    f"Tool:    {conf.tool_name}\n"
+                    f"Path:    {conf.target_path}\n"
+                    f"Summary: {conf.summary}\n"
+                )
+                try:
+                    reply = self._input_fn("Authorize this development action? [y/N]: ").strip().lower()
+                    return reply in {"y", "yes"}
+                except Exception:
+                    return False
+
+            try:
+                result = orchestrator.execute_step(
+                    plan_id=target_plan_id,
+                    step_id=target_step_id,
+                    confirmation_callback=cli_confirmation_callback,
+                )
+                status_str = result.status.value.upper() if hasattr(result.status, "value") else str(result.status)
+                if result.success:
+                    self._output_fn(
+                        f"\nStep '{result.step_id}' executed successfully.\n"
+                        f"Status: {status_str}\n"
+                        f"Actions Executed: {len(result.actions_executed)}\n"
+                    )
+                    if result.diff_summary:
+                        diff_sum = scrub_secrets(str(result.diff_summary.get("summary", "Clean")), custom_secrets=self._get_custom_secrets())
+                        self._output_fn(f"Worktree Changes: {diff_sum}\n")
+                else:
+                    error_msg = scrub_secrets(str(result.error), custom_secrets=self._get_custom_secrets())
+                    self._output_fn(
+                        f"\nStep '{result.step_id}' execution halted.\n"
+                        f"Status: {status_str}\n"
+                        f"Reason: {error_msg}\n"
+                    )
+            except Exception as exc:
+                self._format_command_error("Execution error", exc)
+            return True
+
+        elif cmd == "/diff":
+            target_plan_id = arg.strip() if arg else None
+            if not target_plan_id:
+                active_plan = self._agent.get_active_plan()
+                if active_plan:
+                    target_plan_id = active_plan.id
+
+            if not target_plan_id:
+                self._output_fn("\nNo active plan. Usage: /diff <plan_id>\n")
+                return True
+
+            try:
+                ctx = self._agent.get_isolation_context(target_plan_id)
+                if not ctx or not ctx.workspace_path:
+                    self._output_fn(f"\nNo isolation workspace found for plan '{target_plan_id}'.\n")
+                    return True
+
+                git_mgr = getattr(self._agent, "isolation_manager", None)
+                if git_mgr and hasattr(git_mgr, "git_manager"):
+                    diff_data = git_mgr.git_manager.get_worktree_diff(ctx.workspace_path)
+                else:
+                    diff_data = {"summary": "Git manager not available", "diff": ""}
+
+                diff_summary = scrub_secrets(diff_data.get("summary", ""), custom_secrets=self._get_custom_secrets())
+                self._output_fn(f"\nWorktree Diff ({target_plan_id}):\n{diff_summary}\n")
+                diff_text = scrub_secrets(diff_data.get("diff", "").strip(), custom_secrets=self._get_custom_secrets())
+                if diff_text:
+                    self._output_fn(f"\n{diff_text}\n")
+            except Exception as exc:
+                self._format_command_error("Failed to inspect diff", exc)
+            return True
+
+        elif cmd == "/step":
+            if not arg:
+                self._output_fn("\nUsage: /step <plan_id>\n")
+                return True
+
+            try:
+                plan = self._agent.approval_manager.get_plan(arg.strip())
+                if not plan:
+                    self._output_fn(f"\nPlan '{arg}' not found.\n")
+                    return True
+
+                divider = "-" * 60
+                lines = [divider, f"STEPS FOR PLAN: {plan.id}", f"Goal: {plan.goal}", divider]
+                for step in plan.tasks:
+                    status_val = step.status.value.upper() if hasattr(step.status, "value") else str(step.status)
+                    deps_str = f" [Dependencies: {', '.join(step.dependencies)}]" if step.dependencies else ""
+                    lines.append(f"  [{status_val}] {step.id}: {step.title}{deps_str}")
+                lines.append(divider)
+                self._output_fn("\n" + "\n".join(lines) + "\n")
+            except Exception as exc:
+                self._format_command_error("Failed to inspect steps", exc)
+            return True
+
+        elif cmd == "/workspaces":
+            try:
+                if hasattr(self._agent, "get_workspaces_audit") and callable(self._agent.get_workspaces_audit):
+                    items = self._agent.get_workspaces_audit()
+                    rendered = self.format_workspaces_display(items)
+                    self._output_fn("\n" + rendered + "\n")
+                else:
+                    self._output_fn("\nWorkspace audit is not available on this agent.\n")
+            except Exception as exc:
+                self._format_command_error("Failed to inspect disposable workspaces", exc)
+            return True
+
+        elif cmd == "/cleanup":
+            if not arg:
+                self._output_fn(
+                    "\nUsage: /cleanup <plan_id | workspace_id | --orphans> [--force]\n"
+                    "Examples:\n"
+                    "  /cleanup plan_123\n"
+                    "  /cleanup ws_task_task-001_abcd1234\n"
+                    "  /cleanup --orphans\n"
+                )
+                return True
+
+            arg_tokens = arg.split()
+            is_force = "--force" in arg_tokens
+            clean_tokens = [t for t in arg_tokens if t != "--force"]
+
+            if not clean_tokens:
+                self._output_fn("\nError: Missing cleanup target. Specify a workspace ID, plan ID, or --orphans.\n")
+                return True
+
+            target = clean_tokens[0]
+            if target == "--orphans":
+                self._handle_cleanup_orphans(force=is_force)
+            else:
+                self._handle_cleanup_target(target, force=is_force)
+            return True
+
         else:
             self._output_fn(
                 f"\nUnknown command: '{cmd}'. Available commands:\n"
@@ -273,8 +612,156 @@ class CLI:
                 "  /reject <plan_id>         - Reject a proposed plan\n"
                 "  /prepare <plan_id>        - Prepare Git isolation for an approved plan\n"
                 "  /isolation <plan_id>      - View Git isolation details for a plan\n"
+                "  /develop <plan_id>        - Set or view active development context\n"
+                "  /execute <plan_id> [step] - Execute approved plan step with human confirmation\n"
+                "  /step <plan_id>           - View plan steps and lifecycle states\n"
+                "  /diff [plan_id]           - Inspect worktree diff of changes made by KRIS\n"
+                "  /workspaces               - Inventory disposable workspaces, sizes, and cleanup eligibility\n"
+                "  /cleanup <target|--orphans> - Safely clean up eligible disposable workspaces\n"
+                "  /status                   - Inspect runtime configuration, provider status, and memory\n"
+                "  /help                     - Display command reference guide\n"
             )
             return True
+
+    def _handle_cleanup_orphans(self, force: bool = False) -> None:
+        """Present candidates, preserve ambiguous orphans, prompt confirmation, and clean eligible orphans."""
+        try:
+            if not hasattr(self._agent, "get_workspaces_audit"):
+                self._output_fn("\nWorkspace audit is not available on this agent.\n")
+                return
+
+            audit = self._agent.get_workspaces_audit()
+            eligible = [w for w in audit if w.get("eligibility") == "eligible"]
+            unknown = [w for w in audit if w.get("eligibility") == "unknown"]
+
+            # Explicitly report and preserve unknown or ambiguous workspaces
+            if unknown:
+                self._output_fn(
+                    f"\nNotice: Preserving {len(unknown)} unknown/ambiguous workspace(s) (plan record missing or unverified):\n"
+                )
+                for u in unknown:
+                    ws_id = scrub_secrets(u.get("workspace_id", "unknown"), custom_secrets=self._get_custom_secrets())
+                    reason = scrub_secrets(u.get("eligibility_reason", "unverified"), custom_secrets=self._get_custom_secrets())
+                    self._output_fn(f"  - {ws_id} (Reason: {reason})\n")
+
+            if not eligible:
+                self._output_fn("\nNo eligible orphan workspaces found for cleanup.\n")
+                return
+
+            self._output_fn(f"\nEligible orphan workspace(s) for cleanup ({len(eligible)}):\n")
+            for e in eligible:
+                ws_id = scrub_secrets(e.get("workspace_id", "unknown"), custom_secrets=self._get_custom_secrets())
+                plan = scrub_secrets(str(e.get("plan_id") or "none"), custom_secrets=self._get_custom_secrets())
+                size = e.get("size_display", "unknown")
+                files = e.get("file_count", 0)
+                reason = scrub_secrets(e.get("eligibility_reason", ""), custom_secrets=self._get_custom_secrets())
+                self._output_fn(f"  - {ws_id} (Plan: {plan}, Size: {size}, Files: {files}, Reason: {reason})\n")
+
+            try:
+                reply = self._input_fn(
+                    f"\nAuthorize cleanup of {len(eligible)} eligible orphan workspace(s)? [y/N]: "
+                ).strip().lower()
+            except Exception:
+                reply = "n"
+
+            if reply not in {"y", "yes"}:
+                self._output_fn("\nOrphan cleanup cancelled by user.\n")
+                return
+
+            self._output_fn("\nExecuting cleanup...\n")
+            for e in eligible:
+                target_id = e.get("workspace_id")
+                try:
+                    res = self._agent.cleanup_workspace(target_id, force=force)
+                    clean_id = scrub_secrets(str(res.get("workspace_id", target_id)), custom_secrets=self._get_custom_secrets())
+                    if res.get("success"):
+                        self._output_fn(f"Cleaned up workspace '{clean_id}'.\n")
+                    elif res.get("partial"):
+                        fs_msg = "Removed" if res.get("fs_cleaned") else f"Failed ({res.get('fs_error')})"
+                        git_msg = "Removed" if res.get("git_cleaned") else f"Failed ({res.get('git_error')})"
+                        self._output_fn(
+                            f"Partial cleanup for workspace '{clean_id}': Filesystem: {fs_msg}, Git worktree: {git_msg}.\n"
+                        )
+                    else:
+                        err = scrub_secrets(str(res.get("fs_error") or res.get("git_error")), custom_secrets=self._get_custom_secrets())
+                        self._output_fn(f"Failed to clean workspace '{clean_id}': {err}\n")
+                except Exception as exc:
+                    self._format_command_error(f"Error cleaning workspace '{target_id}'", exc)
+        except Exception as exc:
+            self._format_command_error("Failed to inspect orphan workspaces", exc)
+
+    def _handle_cleanup_target(self, target: str, force: bool = False) -> None:
+        """Resolve single target, validate protection, prompt confirmation, and execute cleanup."""
+        try:
+            if not hasattr(self._agent, "get_workspaces_audit"):
+                self._output_fn("\nWorkspace audit is not available on this agent.\n")
+                return
+
+            audit = self._agent.get_workspaces_audit()
+            matching = [w for w in audit if w.get("workspace_id") == target or w.get("plan_id") == target]
+            if not matching:
+                clean_target = scrub_secrets(target, custom_secrets=self._get_custom_secrets())
+                self._output_fn(f"\nWorkspace target '{clean_target}' not found.\n")
+                return
+
+            item = matching[0]
+            ws_id = scrub_secrets(item.get("workspace_id", target), custom_secrets=self._get_custom_secrets())
+
+            # Non-negotiable safety rule: Never delete active workspace
+            if item.get("is_active"):
+                self._output_fn(
+                    f"\nCannot clean up active development workspace '{ws_id}'. "
+                    "Switch active plan or clear active context first.\n"
+                )
+                return
+
+            if item.get("eligibility") == "protected" and not force:
+                reason = scrub_secrets(item.get("eligibility_reason", "protected"), custom_secrets=self._get_custom_secrets())
+                self._output_fn(
+                    f"\nWorkspace '{ws_id}' is protected ({reason}). "
+                    "Pass --force to authorize deletion if appropriate.\n"
+                )
+                return
+
+            plan_str = scrub_secrets(str(item.get("plan_id") or "none"), custom_secrets=self._get_custom_secrets())
+            status_str = scrub_secrets(str(item.get("lifecycle_state", "unknown")), custom_secrets=self._get_custom_secrets())
+            elig_str = scrub_secrets(str(item.get("eligibility", "unknown")), custom_secrets=self._get_custom_secrets())
+            reason_str = scrub_secrets(str(item.get("eligibility_reason", "")), custom_secrets=self._get_custom_secrets())
+
+            self._output_fn(
+                f"\nTarget Workspace:   {ws_id}\n"
+                f"Plan ID:            {plan_str}\n"
+                f"Status:             {status_str}\n"
+                f"Git Worktree:       {'Yes' if item.get('is_git_worktree') else 'No'}\n"
+                f"Size:               {item.get('size_display', 'unknown')} ({item.get('file_count', 0)} files)\n"
+                f"Eligibility:        {elig_str} ({reason_str})\n"
+            )
+
+            try:
+                reply = self._input_fn(f"Authorize deletion of workspace '{ws_id}'? [y/N]: ").strip().lower()
+            except Exception:
+                reply = "n"
+
+            if reply not in {"y", "yes"}:
+                self._output_fn("\nCleanup cancelled by user.\n")
+                return
+
+            res = self._agent.cleanup_workspace(target, force=force)
+            if res.get("success"):
+                self._output_fn(f"\nWorkspace '{ws_id}' cleaned up successfully.\n")
+            elif res.get("partial"):
+                fs_msg = "Removed" if res.get("fs_cleaned") else f"Failed ({res.get('fs_error')})"
+                git_msg = "Removed" if res.get("git_cleaned") else f"Failed ({res.get('git_error')})"
+                self._output_fn(
+                    f"\nPartial cleanup for workspace '{ws_id}':\n"
+                    f"  Filesystem directory: {fs_msg}\n"
+                    f"  Git worktree:         {git_msg}\n"
+                )
+            else:
+                err = scrub_secrets(str(res.get("fs_error") or res.get("git_error")), custom_secrets=self._get_custom_secrets())
+                self._output_fn(f"\nFailed to clean workspace '{ws_id}': {err}\n")
+        except Exception as exc:
+            self._format_command_error(f"Cleanup error for '{target}'", exc)
 
     def run(self) -> None:
         """Start the interactive command-line session loop."""
@@ -307,16 +794,18 @@ class CLI:
                 self._running = False
                 break
 
-            # Handle slash commands for planning and approval
-            if cleaned_input.startswith("/"):
+            # Handle slash commands and help keyword
+            if cleaned_input.startswith("/") or cleaned_input.lower() == "help":
                 self.handle_command(cleaned_input)
                 continue
+
 
             # Dispatch standard conversational input to core Agent orchestrator
             try:
                 response = self._agent.process(cleaned_input)
                 self.render_response(response)
-            except Exception:
-                # Catch-all safety boundary ensuring no internal traceback ever leaks to CLI
+            except Exception as exc:
+                # Catch-all safety boundary: log full diagnostic traceback while preserving safe user error message
+                logger.exception("Unexpected exception during agent processing: %s", exc)
                 header = "\033[1;31mKRIS ERROR:\033[0m" if self._use_color else "KRIS ERROR:"
                 self._output_fn(f"\n{header}\nAn unexpected internal error occurred. Execution preserved.\n")

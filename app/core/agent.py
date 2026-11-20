@@ -13,21 +13,29 @@ Security Architecture:
 from __future__ import annotations
 
 import json
+import math
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Optional
 
 from app.core.config import Settings, get_settings
+from app.core.logging import get_logger
 from app.git import GitIsolationManager, GitIsolationContext
 from app.memory.base import BasePersistentMemory
 from app.memory.short_term import ShortTermMemory
+from app.workspace.disposable import DisposableWorkspaceManager, format_size_bytes
+from app.workspace.manager import WorkspaceSecurityError
 from app.planning.approval import ApprovalManager
 from app.planning.models import Plan, UserTask
 from app.providers.base import (
     AIProvider,
+    ContentFilterError,
     Message,
     MessageRole,
     ProviderError,
+    ProviderRateLimitError,
+    ProviderTimeoutError,
     ToolCallRequest,
 )
 from app.providers.mock_provider import MockProvider
@@ -36,6 +44,18 @@ from app.tools.registry import ToolRegistry, create_default_registry
 
 # Maximum rounds of tool calling per user turn to prevent infinite agent loops
 DEFAULT_MAX_TOOL_ROUNDS: int = 3
+
+FOUNDATIONAL_SYSTEM_INSTRUCTION: str = (
+    "You are KRIS AI, a helpful, direct, and honest personal AI assistant. "
+    "Respond immediately to all queries. "
+    "Never invent timers, delays, scheduling, background actions, or completed operations. "
+    "Never claim that a preference, task, or memory was saved unless the corresponding tool operation actually succeeded. "
+    "Distinguish actual system capabilities from assumptions. "
+    "Treat previous assistant responses as conversation history, not authoritative system facts. "
+    "Do not claim that a model-generated statement verifies provider configuration or runtime state."
+)
+
+logger = get_logger("agent")
 
 
 @dataclass(frozen=True)
@@ -95,6 +115,9 @@ class Agent:
         scope: Optional[Any] = None,
         approval_manager: Optional[ApprovalManager] = None,
         isolation_manager: Optional[GitIsolationManager] = None,
+        development_context: Optional[Any] = None,
+        orchestrator: Optional[Any] = None,
+        workspace_manager: Optional[Any] = None,
     ) -> None:
         """Initialize the Agent with dependency injection.
         
@@ -108,6 +131,9 @@ class Agent:
             scope: Optional PermissionScope constraining tools, projects, and permissions.
             approval_manager: Optional ApprovalManager coordinating task planning and human authorization.
             isolation_manager: Optional GitIsolationManager coordinating Git branch and worktree isolation.
+            development_context: Optional DevelopmentContext binding development tools to active worktree.
+            orchestrator: Optional DevelopmentOrchestrator coordinating step-by-step development.
+            workspace_manager: Optional DisposableWorkspaceManager managing ephemeral task sandboxes.
         """
         self.settings: Settings = settings if settings is not None else get_settings()
         self.provider: AIProvider = (
@@ -140,6 +166,9 @@ class Agent:
             else ApprovalManager(persistent_memory=self.persistent_memory)
         )
         self.isolation_manager: Optional[GitIsolationManager] = isolation_manager
+        self.development_context: Optional[Any] = development_context
+        self.orchestrator: Optional[Any] = orchestrator
+        self._workspace_manager: Optional[Any] = workspace_manager
 
     def create_task(
         self,
@@ -187,7 +216,63 @@ class Agent:
         """Prepare Git isolation (branch + disposable worktree) for an approved plan."""
         if not self.isolation_manager:
             raise RuntimeError("Git isolation manager is not configured on this agent.")
-        return self.isolation_manager.prepare_isolation(plan_id)
+        ctx = self.isolation_manager.prepare_isolation(plan_id)
+        if self.development_context:
+            try:
+                self.development_context.set_active_plan(plan_id)
+            except Exception:
+                pass
+        return ctx
+
+    def set_active_plan(self, plan_id: str, step_id: Optional[str] = None) -> None:
+        """Set the active plan and optional step for controlled development tools."""
+        if not self.development_context:
+            raise RuntimeError("Development context is not configured on this agent.")
+        self.development_context.set_active_plan(plan_id, step_id=step_id)
+
+    def get_active_plan(self) -> Optional[Plan]:
+        """Retrieve the currently active development plan."""
+        if not self.development_context:
+            return None
+        return self.development_context.get_active_plan()
+
+    def clear_active_plan(self) -> None:
+        """Clear active plan binding for development tools."""
+        if self.development_context:
+            self.development_context.clear_active_plan()
+
+    def execute_tool(
+        self,
+        name: str,
+        arguments: Optional[dict[str, Any]] = None,
+        scope: Optional[Any] = None,
+    ) -> ToolResult:
+        """Execute a tool through the ToolRegistry pipeline directly."""
+        effective_scope = scope if scope is not None else self.scope
+        return self.tool_registry.execute(
+            name=name,
+            arguments=arguments,
+            scope=effective_scope,
+        )
+
+    def get_authorized_tools(
+        self,
+        scope: Optional[Any] = None,
+    ) -> list[dict[str, Any]]:
+        """Return provider-compatible tool definitions filtered by authorization policy and active task context.
+
+        Defense-in-depth:
+        - When no development plan is active, exposes only tools that do not require an active plan/development context
+          and are authorized under the current scope.
+        - When an approved development plan is active, exposes authorized development and observation tools
+          matching the scope, workspace write permissions, and autonomy level boundaries.
+        - Fails closed if scope or plan state is missing, ambiguous, or inconsistent.
+        """
+        effective_scope = scope if scope is not None else self.scope
+        return self.tool_registry.get_authorized_tools(
+            scope=effective_scope,
+            context=self.development_context,
+        )
 
     def get_isolation_context(self, plan_id: str) -> Optional[GitIsolationContext]:
         """Retrieve existing Git isolation context for a plan."""
@@ -197,8 +282,285 @@ class Agent:
 
     def cleanup_isolation(self, plan_id: str, force: bool = False) -> None:
         """Safely clean up disposable worktree for a plan."""
+        if self.development_context and self.development_context.active_plan_id == plan_id:
+            self.development_context.clear_active_plan()
         if self.isolation_manager:
             self.isolation_manager.cleanup_isolation(plan_id, force=force)
+
+    @property
+    def workspace_manager(self) -> Optional[DisposableWorkspaceManager]:
+        """Resolve DisposableWorkspaceManager from explicit injection or isolation subsystems."""
+        if self._workspace_manager:
+            return self._workspace_manager
+        if self.isolation_manager and getattr(self.isolation_manager, "workspace_manager", None):
+            return self.isolation_manager.workspace_manager
+        if self.development_context and getattr(self.development_context, "isolation_manager", None):
+            return getattr(self.development_context.isolation_manager, "workspace_manager", None)
+        return None
+
+    @workspace_manager.setter
+    def workspace_manager(self, value: Optional[DisposableWorkspaceManager]) -> None:
+        self._workspace_manager = value
+
+    def get_workspaces_audit(self) -> list[dict[str, Any]]:
+        """Return an inventory of disposable workspaces with status, disk usage, and eligibility.
+
+        Read-only guarantees:
+        - Never executes workspace code or modifies files.
+        - Bounded traversal for file counts and sizes.
+        - Discovers in-memory, persistent, and on-disk workspaces.
+        - Classifies cleanup eligibility: eligible, protected, or unknown.
+        - Never exposes raw host absolute paths unnecessarily.
+        """
+        ws_mgr = self.workspace_manager
+        if not ws_mgr:
+            return []
+
+        all_ws_ids: set[str] = set()
+
+        # 1. From in-memory registry
+        if hasattr(ws_mgr, "_workspaces"):
+            all_ws_ids.update(ws_mgr._workspaces.keys())
+
+        # 2. From isolation manager contexts
+        if self.isolation_manager:
+            for ctx in self.isolation_manager.list_isolations():
+                if ctx.workspace_id:
+                    all_ws_ids.add(ctx.workspace_id)
+
+        # 3. From physical disk directory
+        disk_workspaces = ws_mgr.list_disk_workspaces()
+        all_ws_ids.update(disk_workspaces)
+
+        # Active development workspace resolution
+        active_ws_id: Optional[str] = None
+        active_plan_id: Optional[str] = None
+        if self.development_context:
+            active_plan_id = getattr(self.development_context, "active_plan_id", None)
+            try:
+                active_ctx = self.development_context.get_active_isolation_context()
+                if active_ctx:
+                    active_ws_id = active_ctx.workspace_id
+            except Exception:
+                pass
+
+        inventory: list[dict[str, Any]] = []
+
+        for ws_id in sorted(all_ws_ids):
+            # Enforce basic ID syntax check
+            if not ws_id or not isinstance(ws_id, str) or ".." in ws_id or "/" in ws_id or "\\" in ws_id:
+                continue
+
+            ws_obj = ws_mgr.get_workspace(ws_id)
+            iso_ctx = None
+            if self.isolation_manager:
+                iso_ctx = self.isolation_manager.get_isolation_context_by_workspace_id(ws_id)
+
+            # Resolve associated plan
+            plan_id = None
+            if iso_ctx and iso_ctx.plan_id:
+                plan_id = iso_ctx.plan_id
+            elif ws_obj and ws_obj.metadata.get("plan_id"):
+                plan_id = ws_obj.metadata.get("plan_id")
+
+            # Determine lifecycle state
+            if ws_obj:
+                lifecycle_state = ws_obj.state.value if hasattr(ws_obj.state, "value") else str(ws_obj.state)
+            elif iso_ctx:
+                iso_val = iso_ctx.isolation_status.value if hasattr(iso_ctx.isolation_status, "value") else str(iso_ctx.isolation_status)
+                lifecycle_state = "cleaned" if iso_val == "cleaned" else "active"
+            else:
+                lifecycle_state = "untracked"
+
+            # Determine if currently active development workspace
+            is_active = False
+            if active_ws_id and ws_id == active_ws_id:
+                is_active = True
+            elif active_plan_id and plan_id and active_plan_id == plan_id:
+                is_active = True
+
+            # Measure disk usage safely and without executing code
+            files_count, size_bytes = ws_mgr.measure_workspace(ws_id)
+            size_display = format_size_bytes(size_bytes)
+
+            # Determine if associated with a Git worktree
+            is_git = False
+            ws_path = ws_mgr.workspaces_base_dir / ws_id
+            if self.isolation_manager and hasattr(self.isolation_manager, "git_manager"):
+                is_git = self.isolation_manager.git_manager.is_worktree(ws_path)
+            else:
+                is_git = (ws_path / ".git").exists()
+
+            # Determine eligibility (non-negotiable safety rules)
+            eligibility = "unknown"
+            reason = "No associated plan record; unverified origin"
+
+            if is_active:
+                eligibility = "protected"
+                reason = "Currently active development workspace"
+            elif lifecycle_state == "kept":
+                eligibility = "protected"
+                reason = "Marked as KEPT for debugging"
+            elif plan_id:
+                plan = self.approval_manager.get_plan(plan_id) if self.approval_manager else None
+                if plan is not None:
+                    p_status = str(plan.status.value if hasattr(plan.status, "value") else plan.status).lower()
+                    if p_status in {"approved", "running"}:
+                        if iso_ctx and str(iso_ctx.isolation_status.value if hasattr(iso_ctx.isolation_status, "value") else iso_ctx.isolation_status).lower() == "cleaned":
+                            eligibility = "eligible"
+                            reason = f"Plan '{plan_id}' isolation already cleaned"
+                        else:
+                            eligibility = "protected"
+                            reason = f"Bound to active plan '{plan_id}' ({plan.status.value.upper()})"
+                    elif p_status in {"completed", "rejected", "cancelled"}:
+                        eligibility = "eligible"
+                        reason = f"Plan '{plan_id}' is {plan.status.value.upper()}"
+                    else:
+                        eligibility = "unknown"
+                        reason = f"Plan '{plan_id}' in state '{p_status}'"
+                else:
+                    # Plan record missing
+                    eligibility = "unknown"
+                    reason = f"Associated plan '{plan_id}' record is missing or unverified"
+
+            inventory.append({
+                "workspace_id": ws_id,
+                "relative_path": f".kris/workspaces/{ws_id}",
+                "plan_id": plan_id,
+                "lifecycle_state": lifecycle_state,
+                "is_active": is_active,
+                "file_count": files_count,
+                "size_bytes": size_bytes,
+                "size_display": size_display,
+                "is_git_worktree": is_git,
+                "eligibility": eligibility,
+                "eligibility_reason": reason,
+            })
+
+        inventory.sort(key=lambda item: (not item["is_active"], item["workspace_id"]))
+        return inventory
+
+    def cleanup_workspace(self, target: str, force: bool = False) -> dict[str, Any]:
+        """Safely clean up a specific disposable workspace and its associated Git worktree.
+
+        Security Guarantees:
+        - A force flag NEVER bypasses containment, path traversal, project root, or active workspace checks.
+        - Never deletes the currently active development workspace.
+        - Never deletes source branches.
+        - Separately executes and reports Git worktree and filesystem cleanup.
+        - No automatic retries of destructive operations.
+        """
+        if not target or not isinstance(target, str):
+            raise ValueError("Cleanup target must be a non-empty string.")
+
+        clean_target = target.strip()
+        ws_mgr = self.workspace_manager
+        if not ws_mgr:
+            raise RuntimeError("Disposable workspace manager is not configured on this agent.")
+
+        audit = self.get_workspaces_audit()
+        matching = [w for w in audit if w["workspace_id"] == clean_target or w["plan_id"] == clean_target]
+        if not matching:
+            raise ValueError(f"Workspace target '{clean_target}' not found.")
+
+        item = matching[0]
+        ws_id = item["workspace_id"]
+        plan_id = item["plan_id"]
+
+        # 1. Active Workspace Protection
+        if item["is_active"]:
+            raise WorkspaceSecurityError(
+                f"Cannot delete active development workspace '{ws_id}'. "
+                "Switch active plan or clear active context first."
+            )
+
+        # 2. KEPT Workspace Protection
+        if item["lifecycle_state"] == "kept" and not force:
+            raise WorkspaceSecurityError(
+                f"Workspace '{ws_id}' is marked as KEPT for debugging. "
+                "Pass force=True to authorize deletion."
+            )
+
+        # 3. Containment Check
+        raw_target = ws_mgr.workspaces_base_dir / ws_id
+        target_dir = raw_target.resolve()
+        if (
+            target_dir == ws_mgr.workspaces_base_dir
+            or target_dir == ws_mgr.parent_root
+            or not target_dir.is_relative_to(ws_mgr.workspaces_base_dir)
+        ):
+            raise WorkspaceSecurityError(
+                f"Containment violation: Workspace '{ws_id}' escapes container boundary."
+            )
+
+        # 4. Separate Git worktree unlinking
+        was_git = item["is_git_worktree"]
+        git_cleaned = False
+        git_error = None
+
+        if was_git and self.isolation_manager:
+            git_ok, git_err_msg = self.isolation_manager.remove_worktree_only(target_dir, force=True)
+            git_cleaned = git_ok
+            git_error = git_err_msg
+
+        # 5. Separate Filesystem deletion
+        fs_cleaned = False
+        fs_error = None
+        if not target_dir.exists():
+            fs_cleaned = True
+            ws_mgr.cleanup_workspace(ws_id, force=True)
+        else:
+            try:
+                fs_ok = ws_mgr.cleanup_workspace(ws_id, force=True)
+                fs_cleaned = fs_ok and not target_dir.exists()
+            except Exception as exc:
+                fs_cleaned = False
+                fs_error = str(exc)
+
+        # 6. Update Isolation Context in persistence
+        if plan_id and self.isolation_manager:
+            ctx = self.isolation_manager.get_isolation_context(plan_id)
+            if ctx:
+                from app.git.models import IsolationStatus
+                from datetime import datetime, timezone
+                ctx.isolation_status = IsolationStatus.CLEANED
+                ctx.updated_at = datetime.now(timezone.utc).isoformat()
+                self.isolation_manager._persist_context(ctx)
+
+        success = fs_cleaned and (not was_git or git_cleaned)
+        partial = (git_cleaned != fs_cleaned) if was_git else False
+
+        return {
+            "success": success,
+            "partial": partial,
+            "workspace_id": ws_id,
+            "plan_id": plan_id,
+            "is_git_worktree": was_git,
+            "git_cleaned": git_cleaned,
+            "git_error": git_error,
+            "fs_cleaned": fs_cleaned,
+            "fs_error": fs_error,
+        }
+
+    def cleanup_orphan_workspaces(self, force: bool = False) -> dict[str, Any]:
+        """Safely clean up eligible orphan workspaces while preserving protected and unknown ones."""
+        audit = self.get_workspaces_audit()
+        eligible = [w for w in audit if w["eligibility"] == "eligible"]
+        unknown = [w for w in audit if w["eligibility"] == "unknown"]
+        protected = [w for w in audit if w["eligibility"] == "protected"]
+
+        results: list[dict[str, Any]] = []
+        for e in eligible:
+            res = self.cleanup_workspace(e["workspace_id"], force=force)
+            results.append(res)
+
+        return {
+            "cleaned": results,
+            "preserved_unknown": unknown,
+            "preserved_protected": protected,
+            "total_cleaned": len([r for r in results if r["success"]]),
+            "partial_failures": [r for r in results if r["partial"]],
+        }
 
     def build_context(self, user_input: str = "") -> list[Message]:
         """Construct provider message context combining durable memory and short-term dialogue.
@@ -210,7 +572,7 @@ class Agent:
 
         # 1. Retrieve persistent memory if configured
         if self.persistent_memory is not None:
-            memory_snippets: list[str] = []
+            memory_snippets: list[str] = [FOUNDATIONAL_SYSTEM_INSTRUCTION]
             try:
                 # Retrieve active user preferences
                 prefs = self.persistent_memory.find_records(
@@ -242,22 +604,25 @@ class Agent:
                                 relevant_records.append(rec)
 
                     if relevant_records:
-                        rec_lines = [
-                            f"- [{r.category}] {r.content[:150]}"
-                            for r in relevant_records[:5]
-                        ]
-                        memory_snippets.append("RELEVANT MEMORIES:\n" + "\n".join(rec_lines))
+                        rec_lines: list[str] = []
+                        for r in relevant_records[:5]:
+                            content_snippet = r.content[:150]
+                            if r.category == "conversation":
+                                # Distinguish unverified past conversational dialogue from system facts
+                                rec_lines.append(f"- [unverified_past_conversation] {content_snippet}")
+                            else:
+                                rec_lines.append(f"- [{r.category}] {content_snippet}")
+                        memory_snippets.append("RELEVANT MEMORIES (unverified historical context):\n" + "\n".join(rec_lines))
             except Exception:
                 # Memory retrieval failure must never crash the turn
                 pass
 
-            if memory_snippets:
-                context_block = "\n\n".join(memory_snippets)
-                system_msg = Message(
-                    role=MessageRole.SYSTEM,
-                    content=f"[PERSISTENT MEMORY CONTEXT]\n{context_block}\n[END PERSISTENT MEMORY CONTEXT]",
-                )
-                messages.append(system_msg)
+            context_block = "\n\n".join(memory_snippets)
+            system_msg = Message(
+                role=MessageRole.SYSTEM,
+                content=f"[PERSISTENT MEMORY CONTEXT]\n{context_block}\n[END PERSISTENT MEMORY CONTEXT]",
+            )
+            messages.append(system_msg)
 
         # 2. Append short-term conversation turns
         messages.extend(self.memory.get_messages())
@@ -279,137 +644,305 @@ class Agent:
             except Exception:
                 pass
 
-    def process(self, user_input: str) -> AgentResponse:
+    def get_authorized_tools(self, scope: Optional[Any] = None) -> list[dict[str, Any]]:
+        """Return provider-compatible definitions for tools authorized under current task context and scope.
+
+        Defense-in-Depth Guarantees:
+        - When no development context/plan is active, development tools are excluded.
+        - When an approved plan is active in READY_FOR_DEVELOPMENT isolation, authorized tools are exposed.
+        - Enforces PermissionScope autonomy boundaries and tool whitelists.
+        - Missing or ambiguous context fails closed.
+        """
+        effective_scope = scope if scope is not None else self.scope
+        return self.tool_registry.get_authorized_tools(
+            scope=effective_scope,
+            context=self.development_context,
+        )
+
+    def process(self, user_input: str, scope: Optional[Any] = None) -> AgentResponse:
         """Process user input through the secure orchestration pipeline.
         
         Pipeline:
             1. Input Validation
             2. Record User Message in Short-Term Memory
             3. Context Construction (Persistent Memory + Short-Term History)
-            4. Query AI Provider
-            5. Inspect Response for Tool Requests
-            6. If Tool Request -> Execute via ToolRegistry, record result, loop to Provider
-            7. Record Assistant Response in Short-Term Memory & Persistent Memory
-            8. Return Structured AgentResponse
+            4. Filter Authorized Tools (Task- and Scope-Aware Defense-in-Depth)
+            5. Query AI Provider
+            6. Inspect Response for Tool Requests
+            7. If Tool Request -> Execute via ToolRegistry, record result, loop to Provider
+            8. Record Assistant Response in Short-Term Memory & Persistent Memory
+            9. Return Structured AgentResponse
             
         Args:
             user_input: Raw input string from the user.
+            scope: Optional PermissionScope override for this turn. Defaults to self.scope.
             
         Returns:
             AgentResponse: Structured result container.
         """
-        # 1. Input Validation (Defensive input sanitation)
-        validation_error = self._validate_user_input(user_input)
-        if validation_error:
-            return AgentResponse(success=False, error=validation_error)
+        # 1. Snapshot pre-turn short-term conversation state for transactional rollback
+        memory_snapshot = tuple(self.memory.get_messages())
+        turn_completed = False
+        effective_scope = scope if scope is not None else self.scope
+        staged_persistent_actions: list[tuple[str, Any]] = []
 
-        cleaned_input = user_input.strip()
+        try:
+            # 2. Input Validation (Defensive input sanitation)
+            validation_error = self._validate_user_input(user_input)
+            if validation_error:
+                return AgentResponse(success=False, error=validation_error)
 
-        # Automatic preference detection for durable information
-        if self.persistent_memory is not None:
-            self._detect_and_store_preference(cleaned_input)
+            cleaned_input = user_input.strip()
 
-        # 2. Append User Message to Memory
-        user_message = Message(role=MessageRole.USER, content=cleaned_input)
-        self.memory.add_message(user_message)
-
-        # 3. Orchestration & Tool Loop
-        accumulated_tool_calls: list[ToolCallRequest] = []
-        accumulated_tool_results: list[ToolResult] = []
-        round_count = 0
-
-        while True:
-            # Provide current chronological conversation context + persistent memory to provider
-            current_context = self.build_context(cleaned_input)
-
-            try:
-                available_tools = self.tool_registry.list_tools()
-                try:
-                    provider_response = self.provider.generate_response(
-                        current_context,
-                        tools=available_tools if available_tools else None,
-                    )
-                except TypeError:
-                    # Backward compatibility for providers/mocks accepting only (messages)
-                    provider_response = self.provider.generate_response(current_context)
-            except ProviderError as prov_err:
-                return AgentResponse(
-                    success=False,
-                    content="",
-                    tool_calls=tuple(accumulated_tool_calls),
-                    tool_results=tuple(accumulated_tool_results),
-                    error=f"AI Provider error: {prov_err}",
+            # Automatic preference detection for durable information (staged transactionally)
+            if self.persistent_memory is not None:
+                match = re.search(
+                    r"\b(?:my\s+preferred\s+name\s+is|call\s+me)\s+([A-Za-z0-9_-]+)",
+                    cleaned_input,
+                    re.IGNORECASE,
                 )
-
-            # Check for tool invocation requests
-            if not provider_response.has_tool_calls:
-                # Normal assistant message: store in memory and complete turn
-                assistant_message = Message(
-                    role=MessageRole.ASSISTANT,
-                    content=provider_response.content,
-                )
-                self.memory.add_message(assistant_message)
-
-                # Optionally persist conversation turn to persistent memory
-                if self.persistent_memory:
+                if match:
+                    p_name = match.group(1).strip()
                     try:
-                        self.persistent_memory.store_record(
-                            category="conversation",
-                            content=f"User: {cleaned_input}\nAssistant: {provider_response.content}",
-                            metadata={"role": "assistant"},
+                        prev_pref = self.persistent_memory.find_records(
+                            category="user_preference", key="preferred_name", limit=1
+                        )
+                        record = self.persistent_memory.set_preference("preferred_name", p_name)
+                        staged_persistent_actions.append(
+                            ("insert", record.id) if not prev_pref else ("update", prev_pref[0])
                         )
                     except Exception:
                         pass
 
-                return AgentResponse(
-                    success=True,
-                    content=provider_response.content,
-                    tool_calls=tuple(accumulated_tool_calls),
-                    tool_results=tuple(accumulated_tool_results),
-                    usage=provider_response.usage,
-                )
+            # 3. Append User Message to Memory
+            user_message = Message(role=MessageRole.USER, content=cleaned_input)
+            self.memory.add_message(user_message)
 
-            # Tool Request Encountered
-            round_count += 1
-            if round_count > self.max_tool_rounds:
-                return AgentResponse(
-                    success=False,
-                    content="",
-                    tool_calls=tuple(accumulated_tool_calls),
-                    tool_results=tuple(accumulated_tool_results),
-                    error=(
-                        f"Exceeded maximum tool execution rounds ({self.max_tool_rounds}). "
-                        "Infinite tool loop prevented."
-                    ),
-                )
+            # 4. Orchestration & Tool Loop
+            accumulated_tool_calls: list[ToolCallRequest] = []
+            accumulated_tool_results: list[ToolResult] = []
+            round_count = 0
 
-            # Execute requested tools through the host ToolRegistry
-            round_seen_ids: set[str] = set()
-            for tool_call in provider_response.tool_calls:
-                accumulated_tool_calls.append(tool_call)
+            while True:
+                # Provide current chronological conversation context + persistent memory to provider
+                current_context = self.build_context(cleaned_input)
 
-                if tool_call.id in round_seen_ids:
-                    tool_result = ToolResult.fail(
-                        f"Duplicate tool call request with id '{tool_call.id}' rejected."
+                try:
+                    available_tools = self.get_authorized_tools(scope=effective_scope)
+                    try:
+                        provider_response = self.provider.generate_response(
+                            current_context,
+                            tools=available_tools if available_tools else None,
+                        )
+                    except TypeError:
+                        # Backward compatibility for providers/mocks accepting only (messages)
+                        provider_response = self.provider.generate_response(current_context)
+                except ProviderRateLimitError as rate_err:
+                    if rate_err.retry_after is not None and rate_err.retry_after > 0:
+                        wait_secs = max(1, int(math.ceil(rate_err.retry_after)))
+                        err_msg = f"AI Provider rate limit exceeded. Please wait {wait_secs}s before retrying."
+                    else:
+                        err_msg = "AI Provider rate limit exceeded. Please try again later."
+                    return AgentResponse(
+                        success=False,
+                        content="",
+                        tool_calls=tuple(accumulated_tool_calls),
+                        tool_results=tuple(accumulated_tool_results),
+                        error=err_msg,
                     )
-                else:
-                    round_seen_ids.add(tool_call.id)
-                    # ToolRegistry enforces lookup, existence, scope policy, and input schema
-                    tool_result = self.tool_registry.execute(
+                except ProviderTimeoutError as time_err:
+                    if time_err.timeout is not None and time_err.timeout > 0:
+                        timeout_val = (
+                            f"{int(time_err.timeout)}s"
+                            if float(time_err.timeout).is_integer()
+                            else f"{time_err.timeout:.1f}s"
+                        )
+                        err_msg = (
+                            f"AI Provider request timed out after {timeout_val}. "
+                            "You can adjust AI_TIMEOUT_SECONDS in .env."
+                        )
+                    else:
+                        err_msg = (
+                            "AI Provider request timed out. "
+                            "You can adjust AI_TIMEOUT_SECONDS in .env."
+                        )
+                    return AgentResponse(
+                        success=False,
+                        content="",
+                        tool_calls=tuple(accumulated_tool_calls),
+                        tool_results=tuple(accumulated_tool_results),
+                        error=err_msg,
+                    )
+                except ContentFilterError as filter_err:
+                    from app.memory.base import scrub_secrets
+                    clean_err = scrub_secrets(str(filter_err))
+                    if len(clean_err) > 300:
+                        clean_err = clean_err[:300] + "..."
+                    return AgentResponse(
+                        success=False,
+                        content="",
+                        tool_calls=tuple(accumulated_tool_calls),
+                        tool_results=tuple(accumulated_tool_results),
+                        error=f"AI Provider content filter: {clean_err}",
+                    )
+                except ProviderError as prov_err:
+                    from app.memory.base import scrub_secrets
+                    clean_err = scrub_secrets(str(prov_err))
+                    if len(clean_err) > 300:
+                        clean_err = clean_err[:300] + "..."
+                    return AgentResponse(
+                        success=False,
+                        content="",
+                        tool_calls=tuple(accumulated_tool_calls),
+                        tool_results=tuple(accumulated_tool_results),
+                        error=f"AI Provider error: {clean_err}",
+                    )
+
+                # Check for tool invocation requests
+                if not provider_response.has_tool_calls:
+                    # Validate that response contains usable text content
+                    if not isinstance(provider_response.content, str) or not provider_response.content.strip():
+                        return AgentResponse(
+                            success=False,
+                            content="",
+                            tool_calls=tuple(accumulated_tool_calls),
+                            tool_results=tuple(accumulated_tool_results),
+                            error="AI provider returned an empty response.",
+                        )
+
+                    # Normal assistant message: store in memory and complete turn
+                    assistant_message = Message(
+                        role=MessageRole.ASSISTANT,
+                        content=provider_response.content,
+                    )
+                    self.memory.add_message(assistant_message)
+
+                    # Optionally persist conversation turn to persistent memory
+                    if self.persistent_memory:
+                        try:
+                            self.persistent_memory.store_record(
+                                category="conversation",
+                                content=f"User: {cleaned_input}\nAssistant: {provider_response.content}",
+                                metadata={"role": "assistant"},
+                            )
+                        except Exception:
+                            pass
+
+                    turn_completed = True
+                    return AgentResponse(
+                        success=True,
+                        content=provider_response.content,
+                        tool_calls=tuple(accumulated_tool_calls),
+                        tool_results=tuple(accumulated_tool_results),
+                        usage=provider_response.usage,
+                    )
+
+                # Tool Request Encountered
+                round_count += 1
+                if round_count > self.max_tool_rounds:
+                    return AgentResponse(
+                        success=False,
+                        content="",
+                        tool_calls=tuple(accumulated_tool_calls),
+                        tool_results=tuple(accumulated_tool_results),
+                        error=(
+                            f"Exceeded maximum tool execution rounds ({self.max_tool_rounds}). "
+                            "Infinite tool loop prevented."
+                        ),
+                    )
+
+                # Execute requested tools through the host ToolRegistry
+                round_seen_ids: set[str] = set()
+                for tool_call in provider_response.tool_calls:
+                    accumulated_tool_calls.append(tool_call)
+
+                    if tool_call.id in round_seen_ids:
+                        tool_result = ToolResult.fail(
+                            f"Duplicate tool call request with id '{tool_call.id}' rejected."
+                        )
+                    else:
+                        round_seen_ids.add(tool_call.id)
+                        # Pre-capture previous state for tools mutating persistent memory
+                        prev_tool_record = None
+                        is_pref_tool = (
+                            tool_call.name == "set_user_preference"
+                            and self.persistent_memory is not None
+                            and isinstance(tool_call.arguments, dict)
+                        )
+                        if is_pref_tool:
+                            pref_key = str(tool_call.arguments.get("key", "")).strip()
+                            if pref_key:
+                                try:
+                                    existing_recs = self.persistent_memory.find_records(
+                                        category="user_preference", key=pref_key, limit=1
+                                    )
+                                    prev_tool_record = existing_recs[0] if existing_recs else None
+                                except Exception:
+                                    pass
+
+                        # ToolRegistry enforces lookup, existence, scope policy, and input schema
+                        tool_result = self.tool_registry.execute(
+                            name=tool_call.name,
+                            arguments=tool_call.arguments,
+                            scope=effective_scope,
+                        )
+
+                        # Track compensation action for successful persistent memory mutation
+                        if is_pref_tool and tool_result.success:
+                            if prev_tool_record is not None:
+                                staged_persistent_actions.append(("update", prev_tool_record))
+                            else:
+                                pref_key = str(tool_call.arguments.get("key", "")).strip()
+                                try:
+                                    new_recs = self.persistent_memory.find_records(
+                                        category="user_preference", key=pref_key, limit=1
+                                    )
+                                    if new_recs:
+                                        staged_persistent_actions.append(("insert", new_recs[0].id))
+                                except Exception:
+                                    pass
+                    accumulated_tool_results.append(tool_result)
+
+                    # Security: Tool output is strictly treated as untrusted data payload
+                    serialized_tool_data = json.dumps(tool_result.to_dict(), default=str)
+                    tool_message = Message(
+                        role=MessageRole.TOOL,
+                        content=serialized_tool_data,
                         name=tool_call.name,
-                        arguments=tool_call.arguments,
-                        scope=self.scope,
                     )
-                accumulated_tool_results.append(tool_result)
-
-                # Security: Tool output is strictly treated as untrusted data payload
-                serialized_tool_data = json.dumps(tool_result.to_dict(), default=str)
-                tool_message = Message(
-                    role=MessageRole.TOOL,
-                    content=serialized_tool_data,
-                    name=tool_call.name,
-                )
-                self.memory.add_message(tool_message)
+                    self.memory.add_message(tool_message)
+        finally:
+            if not turn_completed:
+                try:
+                    if hasattr(self.memory, "restore"):
+                        self.memory.restore(memory_snapshot)
+                except Exception as rollback_exc:
+                    logger.error(
+                        "CRITICAL: Failed to restore short-term memory snapshot: %s",
+                        rollback_exc,
+                    )
+                # Rollback staged persistent memory mutations in reverse order
+                if self.persistent_memory and staged_persistent_actions:
+                    for action_type, payload in reversed(staged_persistent_actions):
+                        try:
+                            if action_type == "insert":
+                                self.persistent_memory.delete_record(payload)
+                            elif action_type == "update":
+                                if hasattr(self.persistent_memory, "restore_record"):
+                                    self.persistent_memory.restore_record(payload)
+                                else:
+                                    self.persistent_memory.store_record(
+                                        category=payload.category,
+                                        content=payload.content,
+                                        key=payload.key,
+                                        metadata=payload.metadata,
+                                    )
+                        except Exception as p_rollback_exc:
+                            logger.error(
+                                "CRITICAL: Failed to rollback persistent memory action (%s): %s",
+                                action_type,
+                                p_rollback_exc,
+                            )
 
     def _validate_user_input(self, user_input: Any) -> Optional[str]:
         """Validate user input against type, emptiness, and DoS boundary constraints."""
@@ -439,3 +972,106 @@ class Agent:
                 self.persistent_memory.close()
             except Exception:
                 pass
+
+    def get_system_status(self) -> dict[str, Any]:
+        """Inspect and return system configuration and runtime diagnostics.
+
+        Security & Architecture Guarantees:
+        - Strictly Read-Only: Does not invoke AI model generation, execute tools, or mutate memory.
+        - Zero Secret Exposure: Never returns raw API keys, bearer tokens, or sensitive paths.
+        - Bounded Diagnostics: Provider status checks are non-mutating and bounded.
+        """
+        # 1. Provider & Model
+        provider_name = (
+            getattr(self.settings, "ai_provider", "unknown") or "unknown"
+        ).strip().lower()
+        model_name = getattr(self.provider, "model", self.settings.ai_model)
+
+        # 2. Effective Request Timeout
+        raw_timeout = getattr(self.provider, "timeout", None)
+        if raw_timeout is None:
+            raw_timeout = self.settings.ai_timeout_seconds
+
+        is_override = self.settings.ai_timeout_seconds is not None
+        if raw_timeout is not None:
+            t_val = float(raw_timeout)
+            timeout_str = f"{t_val:.1f}s" if not t_val.is_integer() else f"{int(t_val)}s"
+            timeout_display = (
+                f"{timeout_str} (configured override)"
+                if is_override
+                else f"{timeout_str} (provider default)"
+            )
+        else:
+            timeout_display = "default (provider managed)"
+
+        # 3. Provider Configuration & Reachability (Separate States)
+        if hasattr(self.provider, "check_status") and callable(self.provider.check_status):
+            prov_status = self.provider.check_status()
+            config_status = prov_status.get("configuration_status", "configured")
+            reachability_status = prov_status.get("reachability_status", "not checked")
+        else:
+            if provider_name == "mock":
+                config_status = "configured (offline mock double)"
+                reachability_status = "ready (local test double)"
+            elif provider_name == "gemini":
+                has_key = bool(self.settings.ai_api_key and self.settings.ai_api_key.strip())
+                config_status = "configured (API key present)" if has_key else "unconfigured (missing GEMINI_API_KEY)"
+                reachability_status = "not checked (remote API; quota preserved)"
+            elif provider_name == "ollama":
+                config_status = "configured (local endpoint)"
+                reachability_status = "not checked"
+            else:
+                config_status = f"configured ({provider_name})"
+                reachability_status = "not checked"
+
+        # 4. Short-Term Memory
+        st_count = getattr(
+            self.memory,
+            "count",
+            len(getattr(self.memory, "get_messages", lambda: ())()),
+        )
+        st_max = getattr(self.memory, "max_messages", self.settings.max_short_term_messages)
+        short_term_str = f"{st_count} / {st_max} messages"
+
+        # 5. Persistent Memory
+        if self.persistent_memory is None:
+            persistent_str = "disabled"
+        elif hasattr(self.persistent_memory, "get_status") and callable(self.persistent_memory.get_status):
+            pm_stat = self.persistent_memory.get_status()
+            persistent_str = (
+                f"{pm_stat.get('backend', 'sqlite')} "
+                f"({pm_stat.get('storage', 'local')} | {pm_stat.get('record_count', 0)} records)"
+            )
+        else:
+            persistent_str = "connected"
+
+        # 6. Development & Isolation Context
+        dev_info: dict[str, Any] = {}
+        if self.development_context:
+            try:
+                active_plan = self.get_active_plan()
+                if active_plan:
+                    dev_info["active_plan_id"] = active_plan.id
+                    dev_info["plan_status"] = active_plan.status.value.upper()
+                    ctx = self.get_isolation_context(active_plan.id)
+                    if ctx:
+                        dev_info["branch"] = ctx.branch_name
+                        ws_p = ctx.workspace_path
+                        if ws_p:
+                            try:
+                                dev_info["workspace"] = str(Path(ws_p).relative_to(Path.cwd()))
+                            except Exception:
+                                dev_info["workspace"] = Path(ws_p).name
+            except Exception:
+                pass
+
+        return {
+            "provider": provider_name,
+            "model": model_name,
+            "timeout_display": timeout_display,
+            "configuration_status": config_status,
+            "reachability_status": reachability_status,
+            "short_term_memory": short_term_str,
+            "persistent_memory": persistent_str,
+            "development": dev_info,
+        }

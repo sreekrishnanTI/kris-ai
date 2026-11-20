@@ -200,6 +200,42 @@ class TestShortTermMemory(unittest.TestCase):
         self.assertIn("count=1", mem_repr)
         self.assertIn("max_messages=3", mem_repr)
 
+    # 15. Transactional restore replaces buffer
+    def test_restore_replaces_buffer(self) -> None:
+        """Verify restore() replaces live buffer with exact snapshot."""
+        self.memory.add_user_message("Message 1")
+        self.memory.add_assistant_message("Reply 1")
+        snapshot = self.memory.get_messages()
+
+        self.memory.add_user_message("Message 2 that should be discarded")
+        self.assertEqual(len(self.memory), 3)
+
+        self.memory.restore(snapshot)
+        self.assertEqual(len(self.memory), 2)
+        self.assertEqual(self.memory.get_messages(), snapshot)
+
+    # 16. Defensive restore validation does not modify live buffer
+    def test_restore_invalid_snapshot_rejected_without_modifying_buffer(self) -> None:
+        """Verify invalid snapshot types or elements raise error and leave buffer intact."""
+        self.memory.add_user_message("Pre-existing message")
+        original_snapshot = self.memory.get_messages()
+
+        # Non-sequence rejected
+        with self.assertRaises(InvalidRequestError):
+            self.memory.restore("not-a-sequence")  # type: ignore
+        self.assertEqual(self.memory.get_messages(), original_snapshot)
+
+        # Invalid element inside sequence rejected without clearing buffer
+        with self.assertRaises(InvalidRequestError):
+            self.memory.restore([Message(role=MessageRole.USER, content="Valid"), "not-a-message"])  # type: ignore
+        self.assertEqual(self.memory.get_messages(), original_snapshot)
+
+        # Oversized message rejected without clearing buffer
+        oversized = Message(role=MessageRole.USER, content="X" * 51)
+        with self.assertRaises(InvalidRequestError):
+            self.memory.restore([oversized])
+        self.assertEqual(self.memory.get_messages(), original_snapshot)
+
 
 if __name__ == "__main__":
     unittest.main()

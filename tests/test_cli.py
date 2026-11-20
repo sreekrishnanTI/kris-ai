@@ -230,16 +230,23 @@ class TestCLI(unittest.TestCase):
         self.assertNotIn("Traceback", output)
 
     def test_unexpected_agent_exception_handled_cleanly(self) -> None:
-        """Verify unhandled exception in agent is caught by CLI boundary without traceback."""
+        """Verify unhandled exception in agent is logged via logger.exception and caught by CLI without traceback."""
         self.mock_agent.process.side_effect = RuntimeError("Simulated crash")
         io = FakeIO(["query", "exit"])
         cli = CLI(agent=self.mock_agent, input_fn=io.input_fn, output_fn=io.output_fn, use_color=False)
-        cli.run()
+
+        with self.assertLogs("kris.cli", level="ERROR") as captured:
+            cli.run()
 
         output = io.get_output_text()
         self.assertIn("KRIS ERROR:", output)
         self.assertNotIn("Traceback", output)
         self.assertNotIn("Simulated crash", output)
+
+        # Verify that diagnostic log contains exception details for developers
+        log_text = "\n".join(captured.output)
+        self.assertIn("Unexpected exception during agent processing", log_text)
+        self.assertIn("Simulated crash", log_text)
 
     # =========================================================================
     # 6. SECURITY TESTS
@@ -293,6 +300,198 @@ class TestCLI(unittest.TestCase):
         agent = create_agent()
         self.assertIsInstance(agent, Agent)
         self.assertEqual(agent.settings.app_name, "KRIS AI")
+
+
+class TestCLIDiagnosticsAndErrorPrivacy(unittest.TestCase):
+    """Focused test suite for /help, /status, and CLI error privacy guarantees."""
+
+    def setUp(self) -> None:
+        self.settings = Settings(ai_api_key="super_secret_custom_key_12345")
+        self.mock_agent = MagicMock(spec=Agent)
+        self.mock_agent.settings = self.settings
+        self.mock_agent.approval_manager = MagicMock()
+        self.mock_agent.isolation_manager = MagicMock()
+
+
+    # =========================================================================
+    # 1. /help AND help TESTS
+    # =========================================================================
+
+    def test_help_command_slash_variant(self) -> None:
+        """Verify /help renders categorized reference guide with all commands."""
+        io = FakeIO(["/help", "exit"])
+        cli = CLI(agent=self.mock_agent, input_fn=io.input_fn, output_fn=io.output_fn, use_color=False)
+        cli.run()
+
+        output = io.get_output_text()
+        self.assertIn("KRIS AI - COMMAND REFERENCE", output)
+        self.assertIn("CONVERSATIONAL USAGE:", output)
+        self.assertIn("PLANNING COMMANDS:", output)
+        self.assertIn("DEVELOPMENT & GIT ISOLATION:", output)
+        self.assertIn("DIAGNOSTIC COMMANDS:", output)
+        self.assertIn("SESSION COMMANDS:", output)
+
+        # Check all registered commands
+        for cmd_name in ["/plan", "/plans", "/approve", "/reject", "/prepare", "/isolation", "/develop", "/execute", "/step", "/diff", "/status", "/help", "exit", "quit"]:
+            self.assertIn(cmd_name, output)
+
+        self.mock_agent.process.assert_not_called()
+
+    def test_help_command_bare_word(self) -> None:
+        """Verify typing 'help' without slash renders the command reference."""
+        io = FakeIO(["help", "exit"])
+        cli = CLI(agent=self.mock_agent, input_fn=io.input_fn, output_fn=io.output_fn, use_color=False)
+        cli.run()
+
+        output = io.get_output_text()
+        self.assertIn("KRIS AI - COMMAND REFERENCE", output)
+        self.assertIn("/status", output)
+        self.mock_agent.process.assert_not_called()
+
+    def test_help_natural_language_not_intercepted(self) -> None:
+        """Verify natural language prompts starting with 'help ...' pass to agent.process()."""
+        self.mock_agent.process.return_value = AgentResponse(success=True, content="Help response")
+        io = FakeIO(["help me with python code", "exit"])
+        cli = CLI(agent=self.mock_agent, input_fn=io.input_fn, output_fn=io.output_fn, use_color=False)
+        cli.run()
+
+        self.mock_agent.process.assert_called_once_with("help me with python code")
+
+    # =========================================================================
+    # 2. /status TESTS
+    # =========================================================================
+
+    def test_status_command_renders_diagnostics(self) -> None:
+        """Verify /status displays structured diagnostics matching get_system_status()."""
+        self.mock_agent.get_system_status.return_value = {
+            "provider": "gemini",
+            "model": "gemini-2.5-flash",
+            "timeout_display": "30.0s (provider default)",
+            "configuration_status": "configured (API key present)",
+            "reachability_status": "not checked (remote API; quota preserved)",
+            "short_term_memory": "2 / 20 messages",
+            "persistent_memory": "sqlite (data/kris_memory.db | 5 records)",
+            "development": {
+                "active_plan_id": "plan_test_1",
+                "plan_status": "APPROVED",
+                "branch": "kris/isolation/test",
+                "workspace": ".kris/workspaces/ws_test",
+            },
+        }
+
+        io = FakeIO(["/status", "exit"])
+        cli = CLI(agent=self.mock_agent, input_fn=io.input_fn, output_fn=io.output_fn, use_color=False)
+        cli.run()
+
+        output = io.get_output_text()
+        self.assertIn("KRIS AI - SYSTEM STATUS", output)
+        self.assertIn("Provider:              gemini", output)
+        self.assertIn("Model:                 gemini-2.5-flash", output)
+        self.assertIn("Effective Timeout:     30.0s (provider default)", output)
+        self.assertIn("Configuration Status:  configured (API key present)", output)
+        self.assertIn("Reachability Status:   not checked (remote API; quota preserved)", output)
+        self.assertIn("Short-Term Memory:     2 / 20 messages", output)
+        self.assertIn("Persistent Memory:     sqlite (data/kris_memory.db | 5 records)", output)
+        self.assertIn("Active Plan:           plan_test_1 (APPROVED)", output)
+        self.assertIn("Isolation Branch:      kris/isolation/test", output)
+        self.assertIn("Isolation Workspace:   .kris/workspaces/ws_test", output)
+        self.mock_agent.process.assert_not_called()
+
+    def test_status_command_handles_agent_without_method(self) -> None:
+        """Verify /status safely notifies user when get_system_status is absent on agent."""
+        mock_raw = MagicMock()
+        del mock_raw.get_system_status
+        io = FakeIO(["/status", "exit"])
+        cli = CLI(agent=mock_raw, input_fn=io.input_fn, output_fn=io.output_fn, use_color=False)
+        cli.run()
+
+        output = io.get_output_text()
+        self.assertIn("System status is not available on this agent.", output)
+
+    def test_status_does_not_invoke_ai_generation_or_modify_memory(self) -> None:
+        """Verify /status never invokes provider generation or alters memory."""
+        from app.main import create_agent
+        from app.providers.mock_provider import MockProvider
+
+        mock_prov = MockProvider(model="mock-diag-test")
+        agent = create_agent(settings=Settings(ai_provider="mock", memory_db_path=":memory:"))
+        agent.provider = mock_prov
+
+        initial_msgs = len(agent.memory.get_messages())
+        initial_records = len(agent.persistent_memory.find_records()) if agent.persistent_memory else 0
+
+        io = FakeIO(["/status", "exit"])
+        cli = CLI(agent=agent, input_fn=io.input_fn, output_fn=io.output_fn, use_color=False)
+        cli.run()
+
+        output = io.get_output_text()
+        self.assertIn("KRIS AI - SYSTEM STATUS", output)
+        self.assertIn("Provider:              mock", output)
+
+        # Provider generation must NOT be called
+        self.assertEqual(mock_prov.call_count, 0)
+        # Memory must NOT be modified
+        self.assertEqual(len(agent.memory.get_messages()), initial_msgs)
+        if agent.persistent_memory:
+            self.assertEqual(len(agent.persistent_memory.find_records()), initial_records)
+
+    # =========================================================================
+    # 3. ERROR PRIVACY & SECRET SCRUBBING TESTS
+    # =========================================================================
+
+    def test_plan_error_scrubs_secrets(self) -> None:
+        """Verify exceptions in /plan scrub sensitive keys before output."""
+        self.mock_agent.create_plan_for_task.side_effect = RuntimeError(
+            "Plan error exposing key AIzaSyTestKeyExposure1234567890 in error"
+        )
+        io = FakeIO(["/plan Build app", "exit"])
+        cli = CLI(agent=self.mock_agent, input_fn=io.input_fn, output_fn=io.output_fn, use_color=False)
+        cli.run()
+
+        output = io.get_output_text()
+        self.assertIn("Failed to create plan:", output)
+        self.assertIn("[REDACTED_SECRET]", output)
+        self.assertNotIn("AIzaSyTestKeyExposure1234567890", output)
+
+    def test_approve_error_scrubs_secrets(self) -> None:
+        """Verify exceptions in /approve scrub secrets and bearer tokens."""
+        from app.planning.approval import ApprovalError
+        self.mock_agent.approve_plan.side_effect = ApprovalError(
+            "Approval failed with auth token Bearer secret_bearer_token_1234567890"
+        )
+        io = FakeIO(["/approve plan_123", "exit"])
+        cli = CLI(agent=self.mock_agent, input_fn=io.input_fn, output_fn=io.output_fn, use_color=False)
+        cli.run()
+
+        output = io.get_output_text()
+        self.assertIn("Approval failed:", output)
+        self.assertIn("[REDACTED_SECRET]", output)
+        self.assertNotIn("secret_bearer_token_1234567890", output)
+
+    def test_custom_secret_scrubbing_on_command_error(self) -> None:
+        """Verify custom secrets from settings.ai_api_key are scrubbed from command errors."""
+        self.mock_agent.approval_manager.get_plan.side_effect = RuntimeError(
+            "Database lookup failed for token super_secret_custom_key_12345"
+        )
+        io = FakeIO(["/step plan_xyz", "exit"])
+        cli = CLI(agent=self.mock_agent, input_fn=io.input_fn, output_fn=io.output_fn, use_color=False)
+        cli.run()
+
+        output = io.get_output_text()
+        self.assertIn("Failed to inspect steps:", output)
+        self.assertIn("[REDACTED_SECRET]", output)
+        self.assertNotIn("super_secret_custom_key_12345", output)
+
+    def test_unknown_command_includes_status_and_help(self) -> None:
+        """Verify unknown command hint includes /status and /help."""
+        io = FakeIO(["/unknown", "exit"])
+        cli = CLI(agent=self.mock_agent, input_fn=io.input_fn, output_fn=io.output_fn, use_color=False)
+        cli.run()
+
+        output = io.get_output_text()
+        self.assertIn("Unknown command: '/unknown'", output)
+        self.assertIn("/status", output)
+        self.assertIn("/help", output)
 
 
 if __name__ == "__main__":

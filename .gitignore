@@ -33,3 +33,7 @@ htmlcov/
 # Operating System Files
 .DS_Store
 Thumbs.db
+
+# Application Logs
+logs/
+*.log

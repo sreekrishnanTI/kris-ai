@@ -76,9 +76,9 @@ class ToolResult:
         return cls(success=True, data=data, error=None)
 
     @classmethod
-    def fail(cls, error: str) -> ToolResult:
+    def fail(cls, error: str, data: Any = None) -> ToolResult:
         """Create a failed ToolResult with sanitized error information."""
-        return cls(success=False, data=None, error=error.strip())
+        return cls(success=False, data=data, error=error.strip())
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize result to a safe dictionary."""
@@ -235,6 +235,8 @@ class BaseTool(ABC):
         try:
             validated_args = self.validate_input(raw_args)
             output_data = self._run(validated_args)
+            if isinstance(output_data, ToolResult):
+                return output_data
             return ToolResult.ok(output_data)
         except ToolValidationError as val_err:
             return ToolResult.fail(f"Validation error: {val_err}")

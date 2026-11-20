@@ -9,13 +9,18 @@ from unittest.mock import patch
 from app.core.config import Settings
 from app.providers.base import (
     AIProvider,
+    ContentFilterError,
     InvalidRequestError,
     Message,
     MessageRole,
     ProviderError,
+    ProviderRateLimitError,
     ProviderResponse,
+    ProviderTimeoutError,
     ProviderUnavailableError,
     ToolCallRequest,
+    extract_retry_after,
+    parse_retry_after,
 )
 from app.providers.mock_provider import MockProvider
 
@@ -130,6 +135,19 @@ class TestProviderContractAndMock(unittest.TestCase):
         """Verify custom exception inheritance and chaining behavior."""
         self.assertTrue(issubclass(InvalidRequestError, ProviderError))
         self.assertTrue(issubclass(ProviderUnavailableError, ProviderError))
+        self.assertTrue(issubclass(ProviderTimeoutError, ProviderUnavailableError))
+        self.assertTrue(issubclass(ProviderTimeoutError, ProviderError))
+        self.assertTrue(issubclass(ProviderRateLimitError, ProviderUnavailableError))
+        self.assertTrue(issubclass(ProviderRateLimitError, ProviderError))
+
+        # Test attributes
+        timeout_err = ProviderTimeoutError("Request timed out", timeout=30.0)
+        self.assertEqual(timeout_err.timeout, 30.0)
+        self.assertEqual(str(timeout_err), "Request timed out")
+
+        rate_limit_err = ProviderRateLimitError("Rate limit exceeded", retry_after=12.5)
+        self.assertEqual(rate_limit_err.retry_after, 12.5)
+        self.assertEqual(str(rate_limit_err), "Rate limit exceeded")
 
         # Test exception chaining without leaking sensitive internal details
         cause = ConnectionRefusedError("Connection reset by peer")
@@ -137,6 +155,40 @@ class TestProviderContractAndMock(unittest.TestCase):
         err.__cause__ = cause
         self.assertIs(err.__cause__, cause)
         self.assertEqual(str(err), "Downstream provider unreachable.")
+
+    def test_parse_retry_after_numeric_seconds(self) -> None:
+        """Verify parse_retry_after correctly extracts integer and float seconds."""
+        self.assertEqual(parse_retry_after("120"), 120.0)
+        self.assertEqual(parse_retry_after("0"), 0.0)
+        self.assertEqual(parse_retry_after("1.5"), 1.5)
+        self.assertEqual(parse_retry_after(45), 45.0)
+        self.assertEqual(parse_retry_after(3.14), 3.14)
+
+    def test_parse_retry_after_invalid_and_date_forms(self) -> None:
+        """Verify parse_retry_after handles missing, negative, invalid, and HTTP date values safely."""
+        self.assertIsNone(parse_retry_after(None))
+        self.assertIsNone(parse_retry_after(""))
+        self.assertIsNone(parse_retry_after("   "))
+        self.assertIsNone(parse_retry_after("-5"))
+        self.assertIsNone(parse_retry_after("invalid_header_value"))
+        self.assertIsNone(parse_retry_after("not-a-number"))
+
+        # Valid HTTP date format should return a non-negative float without raising
+        date_str = "Wed, 21 Oct 2026 07:28:00 GMT"
+        result = parse_retry_after(date_str)
+        self.assertIsInstance(result, float)
+        self.assertGreaterEqual(result, 0.0)
+
+        # Malformed date string should safely return None without throwing
+        self.assertIsNone(parse_retry_after("Wed, 99 Foo 9999 99:99:99 GMT"))
+
+    def test_extract_retry_after_from_dict_and_headers(self) -> None:
+        """Verify extract_retry_after works with dicts, headers mappings, and case insensitivity."""
+        self.assertIsNone(extract_retry_after(None))
+        self.assertIsNone(extract_retry_after({}))
+        self.assertEqual(extract_retry_after({"Retry-After": "30"}), 30.0)
+        self.assertEqual(extract_retry_after({"retry-after": "60"}), 60.0)
+        self.assertIsNone(extract_retry_after({"Retry-After": "invalid"}))
 
     # 9. No secret appears in provider errors or representations
     def test_no_secret_appears_in_representation_or_errors(self) -> None:
@@ -184,6 +236,12 @@ class TestProviderContractAndMock(unittest.TestCase):
 
         with self.assertRaises(InvalidRequestError):
             ToolCallRequest(id="call_123", name="")
+
+    def test_content_filter_error_hierarchy(self) -> None:
+        """Verify ContentFilterError inherits from ProviderError and not ProviderUnavailableError."""
+        err = ContentFilterError("Safety violation")
+        self.assertIsInstance(err, ProviderError)
+        self.assertNotIsInstance(err, ProviderUnavailableError)
 
 
 if __name__ == "__main__":

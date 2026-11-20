@@ -7,6 +7,7 @@ untested modifications from directly mutating the main project workspace.
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import uuid
@@ -25,6 +26,19 @@ from app.workspace.manager import (
 )
 
 DEFAULT_WORKSPACES_REL_PATH = ".kris/workspaces"
+
+
+def format_size_bytes(bytes_total: Optional[int]) -> str:
+    """Format a byte count into a concise, human-readable string."""
+    if bytes_total is None:
+        return "unknown"
+    if bytes_total < 1024:
+        return f"{bytes_total} B"
+    if bytes_total < 1024 * 1024:
+        return f"{bytes_total / 1024:.1f} KB"
+    if bytes_total < 1024 * 1024 * 1024:
+        return f"{bytes_total / (1024 * 1024):.1f} MB"
+    return f"{bytes_total / (1024 * 1024 * 1024):.1f} GB"
 
 
 class WorkspaceLifecycleState(str, Enum):
@@ -260,6 +274,110 @@ class DisposableWorkspaceManager:
         ws.updated_at = datetime.now(timezone.utc).isoformat()
         return ws
 
+    def measure_workspace(
+        self,
+        workspace_id: str,
+        max_files: int = 1000,
+        max_depth: int = 10,
+    ) -> tuple[Optional[int], Optional[int]]:
+        """Safely measure file count and byte size of a workspace directory.
+
+        Guarantees:
+        - Bounded traversal: stops at max_files or max_depth.
+        - Never executes workspace code or opens file contents.
+        - Never follows symlinks.
+        - Handles permission errors and inaccessible files gracefully.
+        - Rejects path traversal and containment violations.
+
+        Returns:
+            tuple[Optional[int], Optional[int]]: (file_count, size_bytes) or (None, None) on security/validation error.
+        """
+        if not workspace_id or not isinstance(workspace_id, str):
+            return None, None
+
+        clean_id = workspace_id.strip()
+        if ".." in clean_id or "/" in clean_id or "\\" in clean_id or "\0" in clean_id:
+            return None, None
+
+        raw_dir = self.workspaces_base_dir / clean_id
+        if raw_dir.is_symlink():
+            resolved = raw_dir.resolve()
+            if not resolved.is_relative_to(self.workspaces_base_dir) or resolved == self.parent_root:
+                return None, None
+
+        target_dir = raw_dir.resolve()
+        if (
+            target_dir == self.workspaces_base_dir
+            or target_dir == self.parent_root
+            or not target_dir.is_relative_to(self.workspaces_base_dir)
+        ):
+            return None, None
+
+        if not target_dir.exists() or not target_dir.is_dir():
+            return 0, 0
+
+        files_counted = 0
+        bytes_total = 0
+        stack: list[tuple[Path, int]] = [(target_dir, 0)]
+
+        while stack and files_counted < max_files:
+            curr_dir, depth = stack.pop()
+            if depth > max_depth:
+                continue
+            try:
+                with os.scandir(curr_dir) as entries:
+                    for entry in entries:
+                        try:
+                            # Never follow symlinks
+                            if entry.is_symlink():
+                                continue
+                            if entry.is_file(follow_symlinks=False):
+                                files_counted += 1
+                                try:
+                                    bytes_total += entry.stat(follow_symlinks=False).st_size
+                                except (OSError, PermissionError):
+                                    pass
+                                if files_counted >= max_files:
+                                    break
+                            elif entry.is_dir(follow_symlinks=False):
+                                stack.append((Path(entry.path), depth + 1))
+                        except (OSError, PermissionError):
+                            continue
+            except (OSError, PermissionError):
+                continue
+
+        return files_counted, bytes_total
+
+    def list_disk_workspaces(self) -> list[str]:
+        """Safely list workspace directory names present inside workspaces_base_dir.
+
+        Ignores symlinks pointing outside the workspace container or invalid directory names.
+        """
+        if not self.workspaces_base_dir.exists():
+            return []
+
+        disk_workspaces: list[str] = []
+        try:
+            with os.scandir(self.workspaces_base_dir) as entries:
+                for entry in entries:
+                    try:
+                        if entry.is_symlink():
+                            continue
+                        if entry.is_dir(follow_symlinks=False):
+                            candidate_path = Path(entry.path).resolve()
+                            if (
+                                candidate_path.is_relative_to(self.workspaces_base_dir)
+                                and candidate_path != self.workspaces_base_dir
+                                and candidate_path != self.parent_root
+                            ):
+                                disk_workspaces.append(entry.name)
+                    except (OSError, PermissionError):
+                        continue
+        except (OSError, PermissionError):
+            return []
+
+        return sorted(disk_workspaces)
+
     def discard_workspace(self, workspace_id: str) -> bool:
         """Discard and safely delete an isolated disposable workspace directory."""
         return self.cleanup_workspace(workspace_id, force=True)
@@ -269,7 +387,7 @@ class DisposableWorkspaceManager:
         
         Security Guarantee:
             Never deletes outside self.workspaces_base_dir. Prohibits deleting
-            parent_root or the workspaces directory itself.
+            parent_root or the workspaces directory itself. Rejects symlink escapes.
         """
         if not workspace_id or not isinstance(workspace_id, str):
             return False
@@ -277,16 +395,30 @@ class DisposableWorkspaceManager:
         clean_id = workspace_id.strip()
 
         # Reject path traversal tokens in workspace_id
-        if ".." in clean_id or "/" in clean_id or "\\" in clean_id or "\0" in clean_id:
+        if ".." in clean_id or "/" in clean_id or "\\" in clean_id or "\0" in clean_id or clean_id == ".":
             raise WorkspaceSecurityError(
                 f"Path traversal detected in workspace cleanup identifier: '{clean_id}'."
             )
 
-        target_dir = (self.workspaces_base_dir / clean_id).resolve()
+        raw_target = self.workspaces_base_dir / clean_id
+        if raw_target.is_symlink():
+            resolved_target = raw_target.resolve()
+            if not resolved_target.is_relative_to(self.workspaces_base_dir) or resolved_target == self.parent_root:
+                raise WorkspaceSecurityError(
+                    f"Symlink escape detected in workspace cleanup: '{clean_id}' points outside container."
+                )
+            raw_target.unlink()
+            if clean_id in self._workspaces:
+                del self._workspaces[clean_id]
+            return True
+
+        target_dir = raw_target.resolve()
 
         # CRITICAL SAFETY CHECKS
         if (
-            target_dir == self.workspaces_base_dir
+            clean_id == self.workspaces_base_dir.name
+            or clean_id == self.parent_root.name
+            or target_dir == self.workspaces_base_dir
             or target_dir == self.parent_root
             or not target_dir.is_relative_to(self.workspaces_base_dir)
         ):
@@ -295,7 +427,13 @@ class DisposableWorkspaceManager:
             )
 
         if not target_dir.exists():
-            return False
+            ws = self.get_workspace(clean_id)
+            if ws:
+                ws.state = WorkspaceLifecycleState.DISCARDED
+                ws.updated_at = datetime.now(timezone.utc).isoformat()
+            if clean_id in self._workspaces:
+                del self._workspaces[clean_id]
+            return True
 
         # If kept and not forced, preserve for debugging
         ws = self.get_workspace(clean_id)

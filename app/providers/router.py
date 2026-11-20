@@ -55,6 +55,10 @@ class ProviderRouter:
                 f"Unsupported AI provider '{name}'. Must be one of {sorted(SUPPORTED_PROVIDERS)}."
             )
 
+        timeout_kwargs: dict[str, Any] = {}
+        if active_settings.ai_timeout_seconds is not None:
+            timeout_kwargs["timeout"] = active_settings.ai_timeout_seconds
+
         try:
             if name == "mock":
                 return MockProvider(
@@ -66,11 +70,13 @@ class ProviderRouter:
                     model=active_settings.ai_model,
                     api_key=active_settings.ai_api_key,
                     settings=active_settings,
+                    **timeout_kwargs,
                 )
             elif name == "ollama":
                 return OllamaProvider(
                     model=active_settings.ai_model,
                     settings=active_settings,
+                    **timeout_kwargs,
                 )
         except Exception as exc:
             if fallback_to_mock:

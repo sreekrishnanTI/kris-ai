@@ -9,26 +9,40 @@ from __future__ import annotations
 
 import json
 import os
+import time
 import urllib.error
 import urllib.request
 import uuid
 from typing import Any, Optional
 
 from app.core.config import Settings, get_settings
+from app.core.logging import get_logger
 from app.providers.base import (
     AIProvider,
+    ContentFilterError,
     InvalidRequestError,
     Message,
     MessageRole,
+    ProviderRateLimitError,
     ProviderResponse,
+    ProviderTimeoutError,
     ProviderUnavailableError,
     ToolCallRequest,
+    extract_retry_after,
 )
+
+logger = get_logger("provider.gemini")
 
 # Standard Gemini API endpoint
 DEFAULT_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 DEFAULT_GEMINI_MODEL = "gemini-1.5-flash"
 DEFAULT_TIMEOUT_SECONDS = 30.0
+
+# Bounded conservative retry policy for transient server errors
+MAX_REQUEST_ATTEMPTS = 2
+DEFAULT_RETRY_BACKOFF_SECONDS = 0.5
+RETRYABLE_HTTP_STATUSES = {500, 502, 503}
+MAX_RATE_LIMIT_RETRY_SECONDS = 2.0
 
 
 def _schema_type_to_gemini(schema_type: Any) -> str:
@@ -259,63 +273,110 @@ class GeminiProvider(AIProvider):
             "x-goog-api-key": self._api_key,
         }
 
-        req = urllib.request.Request(
-            url=endpoint_url,
-            data=request_body,
-            headers=headers,
-            method="POST",
-        )
+        raw_json: dict[str, Any]
+        for attempt in range(1, MAX_REQUEST_ATTEMPTS + 1):
+            req = urllib.request.Request(
+                url=endpoint_url,
+                data=request_body,
+                headers=headers,
+                method="POST",
+            )
 
-        try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                resp_bytes = resp.read()
-                raw_json = json.loads(resp_bytes.decode("utf-8"))
-        except urllib.error.HTTPError as http_err:
-            raw_err_body = ""
             try:
-                raw_err_body = http_err.read().decode("utf-8")
-            except Exception:
-                pass
-            sanitized_body = self._sanitize(raw_err_body)
+                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                    resp_bytes = resp.read()
+                    raw_json = json.loads(resp_bytes.decode("utf-8"))
+                    break
+            except urllib.error.HTTPError as http_err:
+                try:
+                    raw_err_body = ""
+                    try:
+                        raw_err_body = http_err.read().decode("utf-8")
+                    except Exception:
+                        pass
+                    sanitized_body = self._sanitize(raw_err_body)
 
-            if http_err.code == 400:
-                raise InvalidRequestError(
-                    f"Gemini API bad request (HTTP 400): {sanitized_body}"
-                ) from http_err
-            elif http_err.code in (401, 403):
+                    # Transient server errors: retry at most once
+                    if http_err.code in RETRYABLE_HTTP_STATUSES and attempt < MAX_REQUEST_ATTEMPTS:
+                        try:
+                            logger.warning(
+                                "Transient Gemini API server error (HTTP %d) on attempt %d/%d; retrying in %.1fs...",
+                                http_err.code,
+                                attempt,
+                                MAX_REQUEST_ATTEMPTS,
+                                DEFAULT_RETRY_BACKOFF_SECONDS,
+                            )
+                        except Exception:
+                            pass
+                        time.sleep(DEFAULT_RETRY_BACKOFF_SECONDS)
+                        continue
+
+                    if http_err.code == 400:
+                        raise InvalidRequestError(
+                            f"Gemini API bad request (HTTP 400): {sanitized_body}"
+                        ) from http_err
+                    elif http_err.code in (401, 403):
+                        raise ProviderUnavailableError(
+                            "Gemini API authentication failed. Verify API credentials."
+                        ) from http_err
+                    elif http_err.code == 429:
+                        retry_after = extract_retry_after(
+                            getattr(http_err, "headers", None) or getattr(http_err, "hdrs", None)
+                        )
+                        if (
+                            attempt < MAX_REQUEST_ATTEMPTS
+                            and retry_after is not None
+                            and 0.0 <= retry_after <= MAX_RATE_LIMIT_RETRY_SECONDS
+                        ):
+                            try:
+                                logger.warning(
+                                    "Transient Gemini API rate limit (HTTP 429) on attempt %d/%d; retrying in %.1fs...",
+                                    attempt,
+                                    MAX_REQUEST_ATTEMPTS,
+                                    retry_after,
+                                )
+                            except Exception:
+                                pass
+                            time.sleep(retry_after)
+                            continue
+
+                        raise ProviderRateLimitError(
+                            "Gemini API rate limit exceeded.",
+                            retry_after=retry_after,
+                        ) from http_err
+                    else:
+                        raise ProviderUnavailableError(
+                            f"Gemini API service error (HTTP {http_err.code}): {sanitized_body}"
+                        ) from http_err
+                finally:
+                    try:
+                        http_err.close()
+                    except Exception:
+                        pass
+            except urllib.error.URLError as url_err:
+                reason_str = self._sanitize(str(url_err.reason))
+                if "timed out" in reason_str.lower():
+                    raise ProviderTimeoutError(
+                        f"Gemini API request timed out after {self.timeout}s.",
+                        timeout=self.timeout,
+                    ) from url_err
                 raise ProviderUnavailableError(
-                    "Gemini API authentication failed. Verify API credentials."
-                ) from http_err
-            elif http_err.code == 429:
-                raise ProviderUnavailableError(
-                    "Gemini API rate limit exceeded."
-                ) from http_err
-            else:
-                raise ProviderUnavailableError(
-                    f"Gemini API service error (HTTP {http_err.code}): {sanitized_body}"
-                ) from http_err
-        except urllib.error.URLError as url_err:
-            reason_str = self._sanitize(str(url_err.reason))
-            if "timed out" in reason_str.lower():
-                raise ProviderUnavailableError(
-                    f"Gemini API request timed out after {self.timeout}s."
+                    f"Gemini API network connection failed: {reason_str}"
                 ) from url_err
-            raise ProviderUnavailableError(
-                f"Gemini API network connection failed: {reason_str}"
-            ) from url_err
-        except TimeoutError as to_err:
-            raise ProviderUnavailableError(
-                f"Gemini API request timed out after {self.timeout}s."
-            ) from to_err
-        except json.JSONDecodeError as json_err:
-            raise ProviderUnavailableError(
-                f"Gemini API returned invalid JSON payload: {self._sanitize(str(json_err))}"
-            ) from json_err
-        except Exception as exc:
-            sanitized_exc = self._sanitize(str(exc))
-            raise ProviderUnavailableError(
-                f"Unexpected Gemini client failure: {sanitized_exc}"
-            ) from exc
+            except TimeoutError as to_err:
+                raise ProviderTimeoutError(
+                    f"Gemini API request timed out after {self.timeout}s.",
+                    timeout=self.timeout,
+                ) from to_err
+            except json.JSONDecodeError as json_err:
+                raise ProviderUnavailableError(
+                    f"Gemini API returned invalid JSON payload: {self._sanitize(str(json_err))}"
+                ) from json_err
+            except Exception as exc:
+                sanitized_exc = self._sanitize(str(exc))
+                raise ProviderUnavailableError(
+                    f"Unexpected Gemini client failure: {sanitized_exc}"
+                ) from exc
 
         return self._parse_gemini_response(raw_json)
 
@@ -330,12 +391,18 @@ class GeminiProvider(AIProvider):
             prompt_feedback = raw_json.get("promptFeedback", {})
             block_reason = prompt_feedback.get("blockReason")
             if block_reason:
-                raise ProviderUnavailableError(
-                    f"Gemini blocked prompt execution: {block_reason}"
+                raise ContentFilterError(
+                    f"Gemini blocked prompt execution: {block_reason}."
                 )
             raise ProviderUnavailableError("Gemini API returned no response candidates.")
 
         candidate = candidates[0]
+        finish_reason_raw = str(candidate.get("finishReason", "STOP")).upper()
+        if finish_reason_raw in {"SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII"}:
+            raise ContentFilterError(
+                f"Gemini generation blocked by content policy: finishReason={finish_reason_raw}."
+            )
+
         content_block = candidate.get("content", {})
         parts = content_block.get("parts", [])
 
@@ -363,7 +430,7 @@ class GeminiProvider(AIProvider):
                 )
 
         combined_text = "\n".join(text_pieces).strip()
-        finish_reason = candidate.get("finishReason", "STOP").lower()
+        finish_reason = finish_reason_raw.lower()
         if tool_calls:
             finish_reason = "tool_calls"
 
@@ -384,3 +451,13 @@ class GeminiProvider(AIProvider):
             tool_calls=tool_calls,
             usage=usage,
         )
+
+    def check_status(self) -> dict[str, Any]:
+        """Return read-only provider configuration and reachability status without invoking generation."""
+        has_key = bool(getattr(self, "_api_key", None) and self._api_key.strip())
+        config_status = "configured (API key present)" if has_key else "unconfigured (missing GEMINI_API_KEY)"
+        return {
+            "configured": has_key,
+            "configuration_status": config_status,
+            "reachability_status": "not checked (remote API; quota preserved)",
+        }

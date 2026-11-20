@@ -22,10 +22,96 @@ class PlanStatus(str, Enum):
     CANCELLED = "cancelled"
     # Execution states
     PENDING = "pending"
+    READY = "ready"
+    AWAITING_CONFIRMATION = "awaiting_confirmation"
+    APPROVED_FOR_EXECUTION = "approved_for_execution"
+    IN_PROGRESS = "in_progress"
     RUNNING = "running"
+    VERIFYING = "verifying"
     COMPLETED = "completed"
     FAILED = "failed"
     BLOCKED = "blocked"
+
+
+class StepStatus(str, Enum):
+    """Lifecycle states for individual plan steps (Phase 4 Step 4)."""
+    PENDING = "pending"
+    READY = "ready"
+    AWAITING_CONFIRMATION = "awaiting_confirmation"
+    APPROVED_FOR_EXECUTION = "approved_for_execution"
+    IN_PROGRESS = "in_progress"
+    RUNNING = "running"
+    VERIFYING = "verifying"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    BLOCKED = "blocked"
+    CANCELLED = "cancelled"
+
+
+VALID_STEP_TRANSITIONS: dict[StepStatus, set[StepStatus]] = {
+    StepStatus.PENDING: {StepStatus.READY, StepStatus.BLOCKED, StepStatus.CANCELLED},
+    StepStatus.READY: {
+        StepStatus.AWAITING_CONFIRMATION,
+        StepStatus.IN_PROGRESS,
+        StepStatus.RUNNING,
+        StepStatus.BLOCKED,
+        StepStatus.CANCELLED,
+    },
+    StepStatus.AWAITING_CONFIRMATION: {
+        StepStatus.APPROVED_FOR_EXECUTION,
+        StepStatus.FAILED,
+        StepStatus.CANCELLED,
+    },
+    StepStatus.APPROVED_FOR_EXECUTION: {
+        StepStatus.IN_PROGRESS,
+        StepStatus.RUNNING,
+        StepStatus.CANCELLED,
+    },
+    StepStatus.IN_PROGRESS: {
+        StepStatus.VERIFYING,
+        StepStatus.FAILED,
+        StepStatus.BLOCKED,
+        StepStatus.CANCELLED,
+    },
+    StepStatus.RUNNING: {
+        StepStatus.VERIFYING,
+        StepStatus.FAILED,
+        StepStatus.BLOCKED,
+        StepStatus.CANCELLED,
+    },
+    StepStatus.VERIFYING: {
+        StepStatus.COMPLETED,
+        StepStatus.FAILED,
+        StepStatus.BLOCKED,
+        StepStatus.CANCELLED,
+    },
+    StepStatus.FAILED: {
+        StepStatus.READY,
+        StepStatus.PENDING,
+        StepStatus.BLOCKED,
+        StepStatus.CANCELLED,
+    },
+    StepStatus.BLOCKED: {
+        StepStatus.READY,
+        StepStatus.PENDING,
+        StepStatus.CANCELLED,
+    },
+    StepStatus.COMPLETED: set(),  # Terminal state
+    StepStatus.CANCELLED: set(),  # Terminal state
+}
+
+
+def validate_step_transition(current: StepStatus | PlanStatus | str, target: StepStatus | PlanStatus | str) -> bool:
+    """Validate whether transitioning from current to target step state is permitted."""
+    try:
+        cur_val = current.value if hasattr(current, "value") else str(current)
+        tgt_val = target.value if hasattr(target, "value") else str(target)
+        cur_enum = StepStatus(cur_val.lower())
+        tgt_enum = StepStatus(tgt_val.lower())
+    except (ValueError, AttributeError):
+        return False
+    allowed = VALID_STEP_TRANSITIONS.get(cur_enum, set())
+    return tgt_enum in allowed
 
 
 # Backward-compatible alias for existing tests and components
@@ -180,7 +266,7 @@ class Plan:
         }
 
         for task in self.tasks:
-            if task.status == TaskStatus.PENDING:
+            if task.status in {TaskStatus.PENDING, StepStatus.READY}:
                 # If any dependency failed, mark task blocked
                 if any(dep_id in failed_or_cancelled_ids for dep_id in task.dependencies):
                     task.status = TaskStatus.BLOCKED
@@ -196,7 +282,7 @@ class Plan:
     def update_task_status(
         self,
         task_id: str,
-        status: TaskStatus,
+        status: TaskStatus | StepStatus,
         result: Optional[str] = None,
         error: Optional[str] = None,
     ) -> bool:
@@ -219,22 +305,42 @@ class Plan:
     def _refresh_plan_status(self) -> None:
         """Derive overall plan execution status from individual task states."""
         if not self.tasks:
-            self.status = TaskStatus.PENDING
+            if self.status not in {PlanStatus.APPROVED, PlanStatus.DRAFT, PlanStatus.READY_FOR_APPROVAL}:
+                self.status = TaskStatus.PENDING
             return
 
         statuses = {t.status for t in self.tasks}
-        if all(s == TaskStatus.COMPLETED for s in statuses):
+        if all(s in {TaskStatus.COMPLETED, StepStatus.COMPLETED} for s in statuses):
             self.status = TaskStatus.COMPLETED
-        elif TaskStatus.FAILED in statuses:
-            self.status = TaskStatus.FAILED
-        elif TaskStatus.CANCELLED in statuses and not any(s == TaskStatus.RUNNING for s in statuses):
-            self.status = TaskStatus.CANCELLED
-        elif TaskStatus.RUNNING in statuses or any(s == TaskStatus.COMPLETED for s in statuses):
+        elif any(s in {TaskStatus.BLOCKED, StepStatus.BLOCKED} for s in statuses):
+            self.status = TaskStatus.BLOCKED
+        elif any(
+            s in {
+                TaskStatus.RUNNING,
+                StepStatus.IN_PROGRESS,
+                StepStatus.RUNNING,
+                StepStatus.VERIFYING,
+                StepStatus.READY,
+                StepStatus.AWAITING_CONFIRMATION,
+                StepStatus.APPROVED_FOR_EXECUTION,
+            }
+            for s in statuses
+        ) or any(s in {TaskStatus.COMPLETED, StepStatus.COMPLETED} for s in statuses):
             self.status = TaskStatus.RUNNING
-        elif all(s == TaskStatus.BLOCKED for s in statuses):
+        elif any(s in {TaskStatus.FAILED, StepStatus.FAILED} for s in statuses):
+            if self.status in {PlanStatus.APPROVED, PlanStatus.RUNNING, TaskStatus.RUNNING}:
+                self.status = TaskStatus.RUNNING
+            else:
+                self.status = TaskStatus.FAILED
+        elif TaskStatus.CANCELLED in statuses and not any(
+            s in {TaskStatus.RUNNING, StepStatus.IN_PROGRESS} for s in statuses
+        ):
+            self.status = TaskStatus.CANCELLED
+        elif all(s in {TaskStatus.BLOCKED, StepStatus.BLOCKED} for s in statuses):
             self.status = TaskStatus.BLOCKED
         else:
-            self.status = TaskStatus.PENDING
+            if self.status not in {PlanStatus.APPROVED, PlanStatus.DRAFT, PlanStatus.READY_FOR_APPROVAL}:
+                self.status = TaskStatus.PENDING
 
     @property
     def is_complete(self) -> bool:

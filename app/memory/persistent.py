@@ -251,6 +251,36 @@ class SQLitePersistentMemory(BasePersistentMemory):
             )
             return cur.rowcount
 
+    def restore_record(self, record: MemoryRecord) -> None:
+        """Restore a previously saved MemoryRecord into the store (used for transaction rollback)."""
+        if not isinstance(record, MemoryRecord):
+            raise PersistentMemoryError("Expected MemoryRecord instance.")
+
+        serialized_meta = json.dumps(record.metadata, default=str)
+        with self._conn:
+            # Check if record with this ID exists
+            cur = self._conn.execute(
+                "SELECT id FROM memory_records WHERE id = ? LIMIT 1",
+                (record.id,),
+            )
+            if cur.fetchone():
+                self._conn.execute(
+                    """
+                    UPDATE memory_records
+                    SET category = ?, key = ?, content = ?, metadata = ?, created_at = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (record.category, record.key, record.content, serialized_meta, record.created_at, record.updated_at, record.id),
+                )
+            else:
+                self._conn.execute(
+                    """
+                    INSERT INTO memory_records (id, category, key, content, metadata, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (record.id, record.category, record.key, record.content, serialized_meta, record.created_at, record.updated_at),
+                )
+
     def get_preference(self, key: str, default: Optional[str] = None) -> Optional[str]:
         """Retrieve user preference string by key."""
         if not key:
@@ -277,6 +307,40 @@ class SQLitePersistentMemory(BasePersistentMemory):
         """Safely close SQLite connection."""
         if self._conn:
             self._conn.close()
+
+    def get_status(self) -> dict[str, Any]:
+        """Return safe, read-only status and storage metadata without mutating memory."""
+        record_count = 0
+        is_connected = False
+        try:
+            if self._conn:
+                cur = self._conn.execute("SELECT COUNT(*) FROM memory_records")
+                row = cur.fetchone()
+                if row:
+                    record_count = int(row[0])
+                is_connected = True
+        except Exception:
+            is_connected = False
+
+        display_path = self.db_path_str
+        if display_path != ":memory:":
+            try:
+                p = Path(display_path)
+                try:
+                    display_path = str(p.relative_to(Path.cwd()))
+                except ValueError:
+                    display_path = p.name
+            except Exception:
+                display_path = "sqlite.db"
+        else:
+            display_path = ":memory: (ephemeral)"
+
+        return {
+            "backend": "sqlite",
+            "connected": is_connected,
+            "storage": display_path,
+            "record_count": record_count,
+        }
 
     def __enter__(self) -> SQLitePersistentMemory:
         return self

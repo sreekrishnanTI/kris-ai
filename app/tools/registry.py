@@ -68,8 +68,36 @@ class ToolRegistry:
         """Check if a tool is registered."""
         return name.strip().lower() in self._tools
 
-    def list_tools(self) -> list[dict[str, Any]]:
-        """Return safe metadata schemas for all registered tools."""
+    def list_tools(
+        self,
+        scope: Optional[Any] = None,
+        context: Optional[Any] = None,
+        filter_authorized: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Return safe metadata schemas for registered tools.
+
+        Args:
+            scope: Optional PermissionScope constraining autonomy and authorized tools.
+            context: Optional development context (e.g. DevelopmentContext).
+            filter_authorized: If True, applies SecurityPolicy.is_tool_authorized_for_model()
+                to expose only tools authorized for the given scope and context.
+                Defaults to False for backward compatibility with general metadata queries.
+
+        Returns:
+            list[dict[str, Any]]: Provider-compatible tool definitions.
+        """
+        tools_to_return = self._tools.values()
+        if filter_authorized or scope is not None or context is not None:
+            from app.security.permissions import SecurityPolicy
+            tools_to_return = [
+                tool for tool in tools_to_return
+                if SecurityPolicy.is_tool_authorized_for_model(
+                    tool=tool,
+                    scope=scope,
+                    context=context,
+                )[0]
+            ]
+
         return [
             {
                 "name": tool.name,
@@ -77,8 +105,17 @@ class ToolRegistry:
                 "autonomy_level": tool.autonomy_level.name,
                 "input_schema": dict(tool.input_schema),
             }
-            for tool in self._tools.values()
+            for tool in tools_to_return
         ]
+
+    def get_authorized_tools(
+        self,
+        scope: Optional[Any] = None,
+        context: Optional[Any] = None,
+    ) -> list[dict[str, Any]]:
+        """Return safe metadata schemas strictly for authorized tools in current context."""
+        return self.list_tools(scope=scope, context=context, filter_authorized=True)
+
 
     def execute(
         self,

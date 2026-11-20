@@ -390,5 +390,261 @@ APPROVAL ≠ ISOLATION ≠ DEVELOPMENT ≠ COMMIT ≠ MERGE
 - It **NEVER** commits code.
 - It **NEVER** merges code into `main`.
 - It **NEVER** runs tests or executes programs.
-Source code modification is strictly deferred to Phase 4 Step 3 (Controlled Development Tools).
 
+---
+
+## 7. Controlled Development Tools Architecture (Phase 4 Step 3)
+
+Phase 4 Step 3 introduces KRIS's first controlled software modification capability, operating exclusively inside the active, human-approved, and isolated Git worktree.
+
+```text
+USER
+ │
+ ▼
+Approved Plan (PlanStatus.APPROVED)
+ │
+ ▼
+Git Isolation (IsolationStatus.READY_FOR_DEVELOPMENT)
+ │
+ ▼
+DevelopmentContext (Binding active task & worktree jail)
+ │
+ ▼
+Controlled Development Tools
+ ├── ReadWorkspaceFileTool       (Level 0 / OBSERVE)
+ ├── ListWorkspaceDirectoryTool   (Level 0 / OBSERVE)
+ ├── WriteWorkspaceFileTool      (Level 2 / CONFIRMATION_REQUIRED)
+ └── EditWorkspaceFileTool       (Level 2 / CONFIRMATION_REQUIRED)
+ │
+ ▼
+Canonical Path Resolution & Containment Verification
+ ├── No absolute paths / drive letters / UNC shares
+ ├── No path traversal (../)
+ ├── No null-byte injection (\0)
+ ├── Symlink / junction breakout defense
+ ├── .git administrative metadata protection
+ └── Main repository root protection
+ │
+ ▼
+Controlled File Operation (Atomic write inside workspace)
+ │
+ ▼
+Non-Executing Verification Hook
+ ├── Python (.py) -> AST syntax validation (ast.parse)
+ ├── JSON (.json) -> Schema/parse validation (json.loads)
+ └── All files    -> File integrity & size checks
+ │
+ ▼
+ToolResult (Pure structured DATA)
+```
+
+### 7.1 Core Security Principle: LLM ≠ Filesystem Authority
+The LLM is an untrusted decision-making engine and must NEVER receive direct operating system or filesystem privileges.
+- **Incorrect Model**: LLM directly invokes `open("C:\\anything", "w").write(...)` or arbitrary Python I/O.
+- **KRIS Model**: LLM requests a structured tool operation (`write_workspace_file`) with untrusted relative arguments. The host application enforces authentication, task binding, permission policy, path containment, atomic file writing, and verification before returning structured data.
+
+### 7.2 Active Isolation Context & Task Binding (`DevelopmentContext`)
+Tools do not accept an arbitrary workspace identifier from the LLM. Doing so would allow an adversarial model to target another task's workspace (`{"workspace": "ws_other_task", "path": "file.py"}`).
+Instead:
+1. `DevelopmentContext` resolves the active plan and its associated task (`get_active_task()`).
+2. It verifies that the plan is in `PlanStatus.APPROVED` status.
+3. It verifies that an isolation context exists and is in `IsolationStatus.READY_FOR_DEVELOPMENT`.
+4. It resolves the canonical physical path to the worktree (`.kris/workspaces/ws_task_<id>/`).
+5. All relative path requests are jailed strictly within this resolved root.
+6. Any cross-task access attempt raises `CrossTaskAccessError`.
+
+### 7.3 Path Validation & Containment Sequence
+Raw paths provided by the model are treated as untrusted adversarial strings:
+```text
+untrusted relative string
+          │
+          ▼
+check null-bytes (\0) and empty inputs
+          │
+          ▼
+check .git administrative tokens in parts
+          │
+          ▼
+combine with workspace_root and resolve canonical target
+          │
+          ▼
+verify candidate.is_relative_to(workspace_root)
+          │
+          ▼
+if candidate exists: verify candidate.resolve().is_relative_to(workspace_root)
+          │
+          ▼
+if non-existent (new file): verify parent.resolve().is_relative_to(workspace_root)
+          │
+          ▼
+verify candidate != main_project_root
+          │
+          ▼
+authorized file operation
+```
+
+### 7.4 The Controlled Development Tools
+The application exposes four focused development primitives:
+
+1. **`ReadWorkspaceFileTool` (`read_workspace_file`)**:
+   - **Autonomy Level**: `Level 0 / OBSERVE` (Read-only, zero side effects).
+   - **Limit**: Rejects files larger than `MAX_READ_FILE_BYTES` (2,000,000 bytes / ~2 MB).
+   - **Safety**: Rejects directories, devices, sockets, or non-regular files.
+   - **Return**: `{success: True, path: str, content: str, size: int}`.
+
+2. **`ListWorkspaceDirectoryTool` (`list_workspace_directory`)**:
+   - **Autonomy Level**: `Level 0 / OBSERVE`.
+   - **Limit**: Max `MAX_DIRECTORY_ENTRIES` (200 entries) to prevent memory and context flooding.
+   - **Safety**: Hides and protects `.git` internal directories.
+   - **Return**: `{success: True, path: str, entries: [{name, type, size_bytes}]}`.
+
+3. **`WriteWorkspaceFileTool` (`write_workspace_file`)**:
+   - **Autonomy Level**: `Level 2 / CONFIRMATION_REQUIRED` (Requires `allow_workspace_write=True`).
+   - **Limit**: Max `MAX_WRITE_FILE_BYTES` (2,000,000 bytes).
+   - **Safety**: Missing parent directories are created strictly inside the workspace jail. Atomic write pattern prevents partial or corrupted file writes.
+   - **Verification**: Automatically runs non-executing verification hook after write.
+
+4. **`EditWorkspaceFileTool` (`edit_workspace_file`)**:
+   - **Autonomy Level**: `Level 2 / CONFIRMATION_REQUIRED`.
+   - **Deterministic Replacement**: Requires `old_text`, `new_text`, and `expected_replacements` (default 1).
+   - **Safety**: If the actual match count in the file does not equal `expected_replacements`, the edit is refused with `EditConflictError`. This prevents unintended wholesale code destruction.
+   - **Verification**: Atomically replaces target and verifies syntax/integrity.
+
+### 7.5 Atomic File Write Pattern
+To avoid file corruption or leaving partial files if an error occurs during writing:
+```text
+1. Allocate temporary file in target file's directory: tempfile.NamedTemporaryFile(dir=target.parent)
+2. Write full payload and flush to disk (os.fsync)
+3. Atomically replace target using os.replace(temp_path, target_path)
+```
+The temporary file is created **inside the target directory within the workspace jail**, guaranteeing that temporary files never escape to arbitrary operating system temporary directories.
+
+### 7.6 Self-Verification Hook Architecture
+Following any write or edit, the system invokes the verification hook:
+- **Python Code (`.py`)**: Parsed via `PythonSyntaxVerifier` (`ast.parse`). Ensures valid syntax without executing a single line of bytecode.
+- **JSON Code (`.json`)**: Parsed via `JsonFormatVerifier` (`json.loads`).
+- **File Integrity**: Verified via `FileIntegrityVerifier` to ensure non-empty valid disk state.
+- **Zero Execution**: The verifier **NEVER** runs `python file.py`, `pytest`, `npm test`, or arbitrary shell scripts. Execution is a separate boundary reserved for future phases.
+
+### 7.7 Invariants Enforced in Step 3
+1. `LLM ≠ Filesystem Authority`: All I/O is deterministic host code.
+2. `Active Task Determines Workspace`: No arbitrary workspace selection.
+3. `Main Repository Remains Protected`: Root directory cannot be modified or targeted.
+4. `Git Administrative Metadata Protected`: `.git/` is completely inaccessible to development tools.
+5. `No Cross-Task Access`: Workspace boundaries are strictly partitioned per task.
+6. `No Code Execution`: Writing a file does not execute it.
+
+
+
+---
+
+## 8. Controlled Development Orchestration & Plan Step Association (Phase 4 Step 4)
+
+Phase 4 Step 4 introduces **controlled orchestration** of approved development plans. It shifts KRIS from operating individual development tools in isolation to executing human-approved plans one step at a time inside isolated Git worktrees.
+
+### 8.1 Core Principle: The Approved Plan is the Sole Authority
+The AI model can reason, suggest edits, and formulate plans, but it **never controls authorization or execution scope**.
+- The plan engine generates a DAG of tasks.
+- The human explicitly reviews and authorizes the plan.
+- The Git isolation manager mounts a clean disposable worktree.
+- The orchestrator selects only DAG-eligible steps.
+- The human approves mutating actions prior to disk modification.
+- Non-executing verification determines step completion.
+- The LLM cannot invent tasks, jump dependencies, or alter plans during execution.
+
+### 8.2 The Orchestrator (`DevelopmentOrchestrator`)
+Located in [`app/development/orchestrator.py`](file:///d:/Kris%20AI/app/development/orchestrator.py), the `DevelopmentOrchestrator` coordinates:
+1. `PlanEngine`: Structural DAG validation and task decomposition.
+2. `ApprovalManager`: Human gate for plan-level authorization.
+3. `GitIsolationManager`: Worktree and branch safety management.
+4. `DevelopmentContext`: Active plan/step binding and workspace path jailing.
+5. `ToolRegistry`: Tool execution, schema validation, and autonomy gating.
+6. `VerificationEngine`: Non-executing AST syntax and file integrity checks.
+
+The orchestrator executes zero filesystem or Git operations directly. It acts strictly as an authorization state coordinator.
+
+### 8.3 Step Lifecycle State Machine
+Individual steps within a plan follow a strict, application-enforced lifecycle:
+```text
+PENDING
+   ↓ (Dependencies completed)
+READY
+   ↓ (Confirmation requested for mutating action)
+AWAITING_CONFIRMATION
+   ↓ (Human grants confirmation)
+APPROVED_FOR_EXECUTION
+   ↓ (Executing tools)
+IN_PROGRESS
+   ↓ (All actions executed)
+VERIFYING
+   ↓ (AST / JSON checks pass)
+COMPLETED
+```
+Failure and containment paths:
+- `FAILED`: Caused by tool failure, verification failure, or user rejection of confirmation.
+- `BLOCKED`: Triggered when retries exceed `max_retries_per_step` (2), or when parent dependencies are blocked. Requires explicit human intervention.
+- `CANCELLED`: Terminal state when a plan is abandoned.
+
+Invalid state transitions (such as `PENDING -> COMPLETED` or `AWAITING_CONFIRMATION -> COMPLETED`) are strictly rejected with `InvalidStepTransitionError`.
+
+### 8.4 Application-Enforced DAG Step Dependencies
+Step dependency ordering is computed directly by host application logic, not by the LLM:
+- `get_executable_steps(plan_id)` inspects the plan's DAG.
+- A step is executable if and only if:
+  1. Its current status is `PENDING` or `READY`.
+  2. All of its prerequisite `dependencies` have status `COMPLETED`.
+  3. None of its dependencies are `FAILED`, `BLOCKED`, or `CANCELLED`.
+- `check_step_dependencies(plan, step)` strictly enforces prerequisites before allowing any tool action, raising `StepDependencyError` if premature execution is attempted.
+
+### 8.5 Action-Bound Human Confirmation Gate
+Phase 4 Step 4 introduces a real human confirmation boundary:
+- Mutating tools (`write_workspace_file`, `edit_workspace_file`) require `AutonomyLevel.LEVEL_2` (`CONFIRMATION_REQUIRED`).
+- An `ActionConfirmation` record is generated, bound to a 4-tuple:
+  `(plan_id, step_id, tool_name, target_path)`
+- **Security Invariants**:
+  1. **Single-Use Consumption**: Once validated and consumed, a confirmation is marked `consumed=True` and cannot be reused.
+  2. **Non-Permanent**: A confirmation applies strictly to the specified action; it never grants global or permanent write authority.
+  3. **No Cross-Application**: A confirmation for Step 1 cannot authorize Step 2. A confirmation for `src/models.py` cannot authorize `src/auth.py`.
+  4. **Prohibition of AI Self-Approval**: Approver identities are validated against `PROHIBITED_APPROVERS` with token splitting. Identifiers containing `llm`, `agent`, `kris`, `ai`, `claude`, `gpt`, or `assistant` raise `ApprovalError`.
+
+### 8.6 Tool Action Context Association
+Every development action executed during orchestration carries verified context:
+```json
+{
+  "plan_id": "plan_abc",
+  "task_id": "task_123",
+  "step_id": "step_1",
+  "workspace_id": "ws_task_123",
+  "tool": "edit_workspace_file",
+  "path": "app/models.py"
+}
+```
+The LLM does not choose `plan_id`, `step_id`, or `workspace_id`. These are derived directly from the application's active `DevelopmentContext`.
+
+### 8.7 Bounded Execution Limits (Anti-Runaway Loop Controls)
+To prevent infinite loops, tool flooding, or resource exhaustion:
+- `max_actions_per_step`: 10 actions per individual step.
+- `max_total_actions_per_plan`: 50 actions across the entire plan.
+- `max_retries_per_step`: 2 retries on verification failure before transitioning to `BLOCKED`.
+- `max_confirmations_per_step`: 5 confirmation requests per step.
+Exceeding any boundary immediately halts execution with `ActionLimitExceededError`.
+
+### 8.8 Step Verification Hook & Retry Progression
+After a step executes its planned tool actions, the orchestrator transitions to `VERIFYING`:
+- Touched `.py` files are parsed via `ast.parse` to detect syntax errors.
+- Touched `.json` files are parsed via `json.loads`.
+- If verification passes: Step transitions to `COMPLETED`.
+- If verification fails: Retries are incremented. If `retries <= max_retries_per_step`, the step transitions to `FAILED` for a controlled retry. If `retries > max_retries_per_step`, the step transitions to `BLOCKED`.
+
+### 8.9 Structured Worktree Diff (`GetWorkspaceDiffTool`)
+Located in [`app/development/tools.py`](file:///d:/Kris%20AI/app/development/tools.py#L533) and backed by [`GitManager.get_worktree_diff()`](file:///d:/Kris%20AI/app/git/manager.py#L355):
+- **Read-Only**: Computes unified diff without modifying files or git refs.
+- **Output-Bounded**: Truncated at `max_bytes` (100,000 bytes) to prevent memory DoS.
+- **Zero Raw Shell**: Inspects tracked and untracked changes via `GitPython` object methods or safe file scans.
+- **Returns**: `{files_changed: list[str], lines_added: int, lines_removed: int, diff: str, summary: str}`.
+- **Zero Automatic Commit or Merge**: The worktree remains an uncommitted review sandbox.
+
+### 8.10 Structured Audit Trail
+The orchestrator maintains an append-only in-memory log of [`AuditEvent`](file:///d:/Kris%20AI/app/development/orchestrator.py#L74) records tracking every transition:
+- `STEP_TRANSITION_READY`, `CONFIRMATION_REQUESTED`, `CONFIRMATION_GRANTED`, `CONFIRMATION_REJECTED`, `STEP_TRANSITION_IN_PROGRESS`, `TOOL_ACTION_EXECUTED`, `STEP_TRANSITION_VERIFYING`, `STEP_COMPLETED`, `STEP_FAILED`, `STEP_BLOCKED`.
+- Enables complete observability and historical forensics for all agent operations.

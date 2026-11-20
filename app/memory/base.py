@@ -127,6 +127,11 @@ class BasePersistentMemory(ABC):
         pass
 
     @abstractmethod
+    def restore_record(self, record: MemoryRecord) -> None:
+        """Restore a previously saved MemoryRecord into the store (used for transaction rollback)."""
+        pass
+
+    @abstractmethod
     def get_preference(self, key: str, default: Optional[str] = None) -> Optional[str]:
         """Retrieve a user preference by key."""
         pass
@@ -142,3 +147,12 @@ class BasePersistentMemory(ABC):
     def close(self) -> None:
         """Safely close database connections and release resources."""
         pass
+
+    def get_status(self) -> dict[str, Any]:
+        """Return safe, read-only status and storage metadata."""
+        return {
+            "backend": "unknown",
+            "connected": False,
+            "storage": "unknown",
+            "record_count": 0,
+        }

@@ -125,6 +125,40 @@ class ShortTermMemory:
         """
         return [msg.to_dict() for msg in self._buffer]
 
+    def restore(self, messages: tuple[Message, ...] | list[Message] | deque[Message]) -> None:
+        """Restore the memory buffer to an exact previous snapshot of messages.
+
+        Guarantees:
+            - Validates entire snapshot before modifying the internal live buffer.
+            - Rejects non-sequence types or items that are not Message instances.
+            - Replaces buffer atomically with the validated snapshot.
+
+        Raises:
+            InvalidRequestError: If messages is not a sequence or contains non-Message elements.
+        """
+        if not isinstance(messages, (tuple, list, deque)):
+            raise InvalidRequestError(
+                f"Expected sequence of Message instances, got {type(messages).__name__}."
+            )
+
+        validated: list[Message] = []
+        max_len = self._settings.max_input_length
+        for idx, item in enumerate(messages):
+            if not isinstance(item, Message):
+                raise InvalidRequestError(
+                    f"Item at index {idx} is not a Message instance (got {type(item).__name__})."
+                )
+            if len(item.content) > max_len:
+                raise InvalidRequestError(
+                    f"Item at index {idx} exceeds maximum allowed length ({len(item.content)} > {max_len})."
+                )
+            validated.append(item)
+
+        # Atomically replace buffer contents only after complete validation
+        self._buffer.clear()
+        for item in validated:
+            self._buffer.append(item)
+
     def __len__(self) -> int:
         return len(self._buffer)
 

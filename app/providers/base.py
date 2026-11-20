@@ -35,9 +35,94 @@ class InvalidRequestError(ProviderError):
     pass
 
 
+class ContentFilterError(ProviderError):
+    """Raised when an AI provider blocks prompt execution or candidate generation due to content safety or policy."""
+    pass
+
+
 class ProviderUnavailableError(ProviderError):
     """Raised when the downstream provider fails, is unreachable, or encounters an outage."""
     pass
+
+
+class ProviderTimeoutError(ProviderUnavailableError):
+    """Raised when an AI provider request times out.
+
+    Attributes:
+        timeout: The timeout duration in seconds, when reliably known.
+    """
+
+    def __init__(
+        self,
+        message: str = "AI provider request timed out.",
+        timeout: Optional[float] = None,
+    ) -> None:
+        super().__init__(message)
+        self.timeout = timeout
+
+
+class ProviderRateLimitError(ProviderUnavailableError):
+    """Raised when an AI provider rate limit is exceeded (e.g. HTTP 429).
+
+    Attributes:
+        retry_after: Suggested wait duration in seconds from Retry-After header, if valid.
+    """
+
+    def __init__(
+        self,
+        message: str = "AI provider rate limit exceeded.",
+        retry_after: Optional[float] = None,
+    ) -> None:
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
+def parse_retry_after(raw_header: Optional[Any]) -> Optional[float]:
+    """Parse a Retry-After HTTP header value safely.
+
+    Supports positive numeric seconds (int or float) and HTTP-date formats.
+    Returns None if missing, malformed, negative, or unparseable.
+    """
+    if raw_header is None:
+        return None
+    val_str = str(raw_header).strip()
+    if not val_str:
+        return None
+
+    # First attempt: numeric seconds (int or float)
+    try:
+        seconds = float(val_str)
+        if seconds >= 0.0:
+            return seconds
+        return None
+    except (ValueError, TypeError):
+        pass
+
+    # Second attempt: HTTP-date format (RFC 7231 / RFC 9110)
+    try:
+        from datetime import datetime, timezone
+        from email.utils import parsedate_to_datetime
+
+        dt = parsedate_to_datetime(val_str)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        now = datetime.now(timezone.utc)
+        delta = (dt - now).total_seconds()
+        return max(0.0, delta)
+    except Exception:
+        return None
+
+
+def extract_retry_after(headers: Any) -> Optional[float]:
+    """Extract and parse Retry-After header from headers container or mapping."""
+    if headers is None:
+        return None
+    raw_val = None
+    if hasattr(headers, "get"):
+        raw_val = headers.get("Retry-After")
+        if raw_val is None:
+            raw_val = headers.get("retry-after")
+    return parse_retry_after(raw_val)
 
 
 @dataclass(frozen=True)
@@ -170,7 +255,7 @@ class AIProvider(ABC):
                 raise InvalidRequestError(
                     f"Item at index {idx} is not a Message instance (got {type(msg).__name__})."
                 )
-            if len(msg.content) > max_length:
+            if msg.role != MessageRole.SYSTEM and len(msg.content) > max_length:
                 raise InvalidRequestError(
                     f"Message at index {idx} exceeds maximum input length of {max_length} characters "
                     f"({len(msg.content)} characters)."
@@ -196,3 +281,11 @@ class AIProvider(ABC):
             ProviderUnavailableError: If the downstream service encounters an error.
         """
         pass
+
+    def check_status(self) -> dict[str, Any]:
+        """Return read-only provider configuration and reachability status without invoking generation."""
+        return {
+            "configured": True,
+            "configuration_status": "configured",
+            "reachability_status": "not checked",
+        }

@@ -274,3 +274,40 @@ class GitIsolationManager:
         context.updated_at = datetime.now(timezone.utc).isoformat()
 
         self._persist_context(context)
+
+    def get_isolation_context_by_workspace_id(self, workspace_id: str) -> Optional[GitIsolationContext]:
+        """Retrieve isolation context associated with a workspace ID."""
+        if not workspace_id:
+            return None
+        clean_ws_id = workspace_id.strip()
+        for ctx in self._contexts.values():
+            if ctx.workspace_id == clean_ws_id:
+                return ctx
+
+        if self.persistent_memory:
+            try:
+                records = self.persistent_memory.find_records(
+                    category=MemoryCategory.TASK,
+                    limit=100,
+                )
+                for rec in records:
+                    if rec.key and rec.key.startswith("isolation:") and rec.metadata:
+                        if rec.metadata.get("workspace_id") == clean_ws_id:
+                            ctx = GitIsolationContext.from_dict(rec.metadata)
+                            self._contexts[ctx.plan_id] = ctx
+                            return ctx
+            except Exception:
+                pass
+        return None
+
+    def remove_worktree_only(self, workspace_path: Path | str, force: bool = True) -> tuple[bool, Optional[str]]:
+        """Unlink Git worktree without modifying or removing filesystem directory.
+
+        Returns:
+            tuple[bool, Optional[str]]: (success, error_message)
+        """
+        try:
+            self.git_manager.remove_worktree_discrete(workspace_path, force=force)
+            return True, None
+        except Exception as exc:
+            return False, str(exc)

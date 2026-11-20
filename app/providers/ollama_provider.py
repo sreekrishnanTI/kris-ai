@@ -8,25 +8,38 @@ from __future__ import annotations
 
 import json
 import os
+import time
 import urllib.error
 import urllib.request
 import uuid
 from typing import Any, Optional
 
 from app.core.config import Settings, get_settings
+from app.core.logging import get_logger
 from app.providers.base import (
     AIProvider,
     InvalidRequestError,
     Message,
     MessageRole,
+    ProviderRateLimitError,
     ProviderResponse,
+    ProviderTimeoutError,
     ProviderUnavailableError,
     ToolCallRequest,
+    extract_retry_after,
 )
+
+logger = get_logger("provider.ollama")
 
 DEFAULT_OLLAMA_BASE_URL = "http://localhost:11434"
 DEFAULT_OLLAMA_MODEL = "llama3.2"
 DEFAULT_TIMEOUT_SECONDS = 60.0
+
+# Bounded conservative retry policy for transient server errors
+MAX_REQUEST_ATTEMPTS = 2
+DEFAULT_RETRY_BACKOFF_SECONDS = 0.5
+RETRYABLE_HTTP_STATUSES = {500, 502, 503}
+MAX_RATE_LIMIT_RETRY_SECONDS = 2.0
 
 
 class OllamaProvider(AIProvider):
@@ -125,57 +138,124 @@ class OllamaProvider(AIProvider):
             "Content-Type": "application/json; charset=utf-8",
         }
 
-        req = urllib.request.Request(
-            url=endpoint_url,
-            data=request_body,
-            headers=headers,
-            method="POST",
-        )
+        raw_json: dict[str, Any]
+        for attempt in range(1, MAX_REQUEST_ATTEMPTS + 1):
+            req = urllib.request.Request(
+                url=endpoint_url,
+                data=request_body,
+                headers=headers,
+                method="POST",
+            )
 
-        try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                resp_bytes = resp.read()
-                raw_json = json.loads(resp_bytes.decode("utf-8"))
-        except urllib.error.HTTPError as http_err:
-            raw_err = ""
             try:
-                raw_err = http_err.read().decode("utf-8")
-            except Exception:
-                pass
-            if http_err.code == 404:
+                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                    resp_bytes = resp.read()
+                    raw_json = json.loads(resp_bytes.decode("utf-8"))
+                    break
+            except urllib.error.HTTPError as http_err:
+                try:
+                    raw_err = ""
+                    try:
+                        raw_err = http_err.read().decode("utf-8")
+                    except Exception:
+                        pass
+                    from app.memory.base import scrub_secrets
+                    raw_err = scrub_secrets(raw_err.strip())
+                    if len(raw_err) > 300:
+                        raw_err = raw_err[:300] + "..."
+
+                    # Transient server errors: retry at most once
+                    if http_err.code in RETRYABLE_HTTP_STATUSES and attempt < MAX_REQUEST_ATTEMPTS:
+                        try:
+                            logger.warning(
+                                "Transient Ollama server error (HTTP %d) on attempt %d/%d; retrying in %.1fs...",
+                                http_err.code,
+                                attempt,
+                                MAX_REQUEST_ATTEMPTS,
+                                DEFAULT_RETRY_BACKOFF_SECONDS,
+                            )
+                        except Exception:
+                            pass
+                        time.sleep(DEFAULT_RETRY_BACKOFF_SECONDS)
+                        continue
+
+                    if http_err.code == 400 and "does not support tools" in raw_err and payload.get("tools"):
+                        # Model lacks native function calling metadata; fallback to plain conversational inference
+                        logger.info(
+                            "Ollama model '%s' does not support tools. Retrying without tools payload.",
+                            self.model,
+                        )
+                        payload.pop("tools", None)
+                        request_body = json.dumps(payload).encode("utf-8")
+                        continue
+
+                    if http_err.code == 404:
+                        raise ProviderUnavailableError(
+                            f"Ollama model '{self.model}' not found on local instance. "
+                            f"Run 'ollama pull {self.model}'."
+                        ) from http_err
+                    elif http_err.code == 429:
+                        retry_after = extract_retry_after(
+                            getattr(http_err, "headers", None) or getattr(http_err, "hdrs", None)
+                        )
+                        if (
+                            attempt < MAX_REQUEST_ATTEMPTS
+                            and retry_after is not None
+                            and 0.0 <= retry_after <= MAX_RATE_LIMIT_RETRY_SECONDS
+                        ):
+                            try:
+                                logger.warning(
+                                    "Transient Ollama rate limit (HTTP 429) on attempt %d/%d; retrying in %.1fs...",
+                                    attempt,
+                                    MAX_REQUEST_ATTEMPTS,
+                                    retry_after,
+                                )
+                            except Exception:
+                                pass
+                            time.sleep(retry_after)
+                            continue
+
+                        raise ProviderRateLimitError(
+                            "Ollama rate limit exceeded (HTTP 429).",
+                            retry_after=retry_after,
+                        ) from http_err
+                    else:
+                        raise ProviderUnavailableError(
+                            f"Ollama server error (HTTP {http_err.code}): {raw_err}"
+                        ) from http_err
+                finally:
+                    try:
+                        http_err.close()
+                    except Exception:
+                        pass
+            except urllib.error.URLError as url_err:
+                reason_str = str(url_err.reason)
+                if "timed out" in reason_str.lower():
+                    raise ProviderTimeoutError(
+                        f"Ollama request timed out after {self.timeout}s.",
+                        timeout=self.timeout,
+                    ) from url_err
+                if "refused" in reason_str.lower() or "connect" in reason_str.lower():
+                    raise ProviderUnavailableError(
+                        f"Local Ollama service is not reachable at {self.base_url}. "
+                        "Ensure Ollama is installed and running ('ollama serve')."
+                    ) from url_err
                 raise ProviderUnavailableError(
-                    f"Ollama model '{self.model}' not found on local instance. "
-                    f"Run 'ollama pull {self.model}'."
-                ) from http_err
-            raise ProviderUnavailableError(
-                f"Ollama server error (HTTP {http_err.code}): {raw_err}"
-            ) from http_err
-        except urllib.error.URLError as url_err:
-            reason_str = str(url_err.reason)
-            if "refused" in reason_str.lower() or "connect" in reason_str.lower():
-                raise ProviderUnavailableError(
-                    f"Local Ollama service is not reachable at {self.base_url}. "
-                    "Ensure Ollama is installed and running ('ollama serve')."
+                    f"Ollama network error: {reason_str}"
                 ) from url_err
-            if "timed out" in reason_str.lower():
+            except TimeoutError as to_err:
+                raise ProviderTimeoutError(
+                    f"Ollama request timed out after {self.timeout}s.",
+                    timeout=self.timeout,
+                ) from to_err
+            except json.JSONDecodeError as json_err:
                 raise ProviderUnavailableError(
-                    f"Ollama request timed out after {self.timeout}s."
-                ) from url_err
-            raise ProviderUnavailableError(
-                f"Ollama network error: {reason_str}"
-            ) from url_err
-        except TimeoutError as to_err:
-            raise ProviderUnavailableError(
-                f"Ollama request timed out after {self.timeout}s."
-            ) from to_err
-        except json.JSONDecodeError as json_err:
-            raise ProviderUnavailableError(
-                f"Ollama returned invalid JSON: {json_err}"
-            ) from json_err
-        except Exception as exc:
-            raise ProviderUnavailableError(
-                f"Unexpected Ollama failure: {type(exc).__name__}: {exc}"
-            ) from exc
+                    f"Ollama returned invalid JSON: {json_err}"
+                ) from json_err
+            except Exception as exc:
+                raise ProviderUnavailableError(
+                    f"Unexpected Ollama failure: {type(exc).__name__}: {exc}"
+                ) from exc
 
         return self._parse_ollama_response(raw_json)
 
@@ -183,6 +263,14 @@ class OllamaProvider(AIProvider):
         """Parse Ollama response payload into structured ProviderResponse."""
         if not isinstance(raw_json, dict):
             raise ProviderUnavailableError("Ollama returned non-dictionary response.")
+
+        if "error" in raw_json and raw_json["error"]:
+            from app.memory.base import scrub_secrets
+            err_val = raw_json["error"]
+            err_msg = scrub_secrets(str(err_val).strip())
+            if len(err_msg) > 300:
+                err_msg = err_msg[:300] + "..."
+            raise ProviderUnavailableError(f"Ollama server error: {err_msg}")
 
         message_obj = raw_json.get("message", {})
         content_text = message_obj.get("content", "") or ""
@@ -229,3 +317,29 @@ class OllamaProvider(AIProvider):
             tool_calls=tool_calls,
             usage=usage,
         )
+
+    def check_status(self) -> dict[str, Any]:
+        """Return read-only provider configuration and reachability status without invoking generation."""
+        endpoint = self.base_url
+        reachability = "not checked"
+        try:
+            req = urllib.request.Request(
+                f"{endpoint}/api/tags",
+                headers={"User-Agent": "KRIS-AI-HealthCheck"},
+                method="GET",
+            )
+            with urllib.request.urlopen(req, timeout=1.0) as resp:
+                if resp.status == 200:
+                    reachability = "reachable (daemon responding at endpoint)"
+                else:
+                    reachability = f"endpoint returned HTTP {resp.status}"
+        except urllib.error.URLError:
+            reachability = "unreachable (connection refused or daemon offline)"
+        except Exception:
+            reachability = "unreachable (check failed)"
+
+        return {
+            "configured": True,
+            "configuration_status": f"configured (endpoint: {endpoint})",
+            "reachability_status": reachability,
+        }

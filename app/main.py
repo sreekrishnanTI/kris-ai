@@ -48,6 +48,10 @@ def create_agent(settings: Optional[Settings] = None) -> Agent:
     if settings is None:
         settings = get_settings()
 
+    # 0. Centralized Logging (Idempotent safe initialization)
+    from app.core.logging import setup_logging
+    setup_logging(settings)
+
     # 1. Provider Router
     provider = ProviderRouter.create_provider(settings=settings)
 
@@ -70,12 +74,18 @@ def create_agent(settings: Optional[Settings] = None) -> Agent:
     scope = PermissionScope(
         project_name=settings.app_name,
         workspace_root=PROJECT_ROOT,
-        max_autonomy_level=AutonomyLevel.LEVEL_1,
+        max_autonomy_level=AutonomyLevel.LEVEL_2,
+        allow_workspace_write=True,
         allowed_tools=frozenset([
             "get_current_time",
             "get_project_info",
             "set_user_preference",
             "recall_memory",
+            "read_workspace_file",
+            "list_workspace_directory",
+            "write_workspace_file",
+            "edit_workspace_file",
+            "get_workspace_diff",
         ]),
     )
 
@@ -102,7 +112,36 @@ def create_agent(settings: Optional[Settings] = None) -> Agent:
         persistent_memory=persistent_memory,
     )
 
-    # 8. Agent Orchestrator
+    # 8. Controlled Development Subsystem
+    from app.development import (
+        DevelopmentContext,
+        DevelopmentOrchestrator,
+        EditWorkspaceFileTool,
+        GetWorkspaceDiffTool,
+        ListWorkspaceDirectoryTool,
+        ReadWorkspaceFileTool,
+        WriteWorkspaceFileTool,
+    )
+
+    dev_context = DevelopmentContext(
+        isolation_manager=isolation_manager,
+        approval_manager=approval_manager,
+    )
+    tool_registry.register(ReadWorkspaceFileTool(context=dev_context))
+    tool_registry.register(ListWorkspaceDirectoryTool(context=dev_context))
+    tool_registry.register(WriteWorkspaceFileTool(context=dev_context))
+    tool_registry.register(EditWorkspaceFileTool(context=dev_context))
+    tool_registry.register(GetWorkspaceDiffTool(context=dev_context))
+
+    # 9. Development Orchestrator
+    orchestrator = DevelopmentOrchestrator(
+        approval_manager=approval_manager,
+        development_context=dev_context,
+        tool_registry=tool_registry,
+        git_manager=git_manager,
+    )
+
+    # 10. Agent Orchestrator
     return Agent(
         provider=provider,
         memory=memory,
@@ -112,6 +151,9 @@ def create_agent(settings: Optional[Settings] = None) -> Agent:
         scope=scope,
         approval_manager=approval_manager,
         isolation_manager=isolation_manager,
+        development_context=dev_context,
+        orchestrator=orchestrator,
+        workspace_manager=workspace_manager,
     )
 
 

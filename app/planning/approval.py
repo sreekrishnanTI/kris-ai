@@ -479,3 +479,8 @@ class ApprovalManager:
     def list_plans(self) -> list[Plan]:
         """Return all tracked plans."""
         return list(self._plans.values())
+
+    def save_plan(self, plan: Plan) -> None:
+        """Explicitly persist updated plan state."""
+        self._plans[plan.id] = plan
+        self._persist_plan(plan)

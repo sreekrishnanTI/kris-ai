@@ -351,3 +351,192 @@ class GitManager:
             return worktrees
         except Exception as err:
             raise WorktreeError(f"Failed to list Git worktrees: {err}") from err
+
+    def is_worktree(self, worktree_path: Path | str) -> bool:
+        """Check if target_path is registered as a Git worktree or contains a .git worktree file."""
+        try:
+            target = Path(worktree_path).resolve()
+            git_item = target / ".git"
+            if git_item.exists() and git_item.is_file():
+                return True
+            for wt in self.list_worktrees():
+                if Path(wt.get("path", "")).resolve() == target:
+                    return True
+        except Exception:
+            pass
+        return False
+
+    def remove_worktree_discrete(self, worktree_path: Path | str, force: bool = True) -> None:
+        """Remove a Git worktree registration via git without deleting the directory on disk.
+
+        Args:
+            worktree_path: Path of the worktree to unlink.
+            force: Force unlinking even if working directory is dirty.
+
+        Raises:
+            WorktreeError: If the Git worktree removal command fails.
+        """
+        target = Path(worktree_path).resolve()
+        repo = self.get_repository()
+
+        try:
+            args = ["remove"]
+            if force:
+                args.append("--force")
+            args.append(str(target))
+            repo.git.worktree(*args)
+        except GitCommandError as err:
+            raise WorktreeError(f"Git worktree remove failed: {err.stderr or err}") from err
+        except Exception as err:
+            raise WorktreeError(f"Unexpected error unlinking worktree '{target}': {err}") from err
+        finally:
+            try:
+                repo.git.worktree("prune")
+            except Exception:
+                pass
+
+    def get_worktree_diff(
+        self,
+        worktree_path: Path | str,
+        relative_file_path: Optional[str] = None,
+        max_bytes: int = 100_000,
+    ) -> dict[str, Any]:
+        """Compute structured diff of modifications inside a worktree.
+
+        Security Guarantees:
+        - Read-only inspection; zero modifications, zero commits, zero merges.
+        - Output bounded to max_bytes to prevent DoS.
+        - Operates through GitPython / direct file comparison without raw shell.
+
+        Args:
+            worktree_path: Directory path of the worktree.
+            relative_file_path: Optional specific file path within worktree to diff.
+            max_bytes: Maximum size of the returned diff text in bytes.
+
+        Returns:
+            dict: Structured report with files_changed, lines_added, lines_removed, diff, and summary.
+        """
+        wt_path = Path(worktree_path).resolve()
+        if not wt_path.exists() or not wt_path.is_dir():
+            return {
+                "files_changed": [],
+                "lines_added": 0,
+                "lines_removed": 0,
+                "diff": "",
+                "summary": "Worktree path does not exist.",
+            }
+
+        files_changed_set: set[str] = set()
+        diff_chunks: list[str] = []
+        lines_added = 0
+        lines_removed = 0
+        clean_rel = relative_file_path.strip().replace("\\", "/") if relative_file_path else None
+
+        # Try Git-based diff if worktree has a git context
+        git_target = wt_path / ".git"
+        if git_target.exists():
+            try:
+                repo = git.Repo(wt_path)
+
+                # 1. Tracked changes against HEAD
+                diff_args = []
+                if repo.head.is_valid():
+                    diff_args.append("HEAD")
+                if clean_rel:
+                    diff_args.extend(["--", clean_rel])
+
+                try:
+                    raw_tracked = repo.git.diff(*diff_args) if diff_args else repo.git.diff()
+                except Exception:
+                    raw_tracked = ""
+
+                if raw_tracked.strip():
+                    diff_chunks.append(raw_tracked)
+                    for line in raw_tracked.splitlines():
+                        if line.startswith("+++ b/"):
+                            files_changed_set.add(line[6:].strip())
+                        elif line.startswith("+") and not line.startswith("+++"):
+                            lines_added += 1
+                        elif line.startswith("-") and not line.startswith("---"):
+                            lines_removed += 1
+
+                # 2. Untracked new files
+                untracked = [
+                    u.replace("\\", "/")
+                    for u in repo.untracked_files
+                    if not u.startswith(".kris") and not u.startswith(".git")
+                ]
+                if clean_rel:
+                    untracked = [u for u in untracked if u == clean_rel]
+
+                for uf in untracked:
+                    fpath = wt_path / uf
+                    if fpath.exists() and fpath.is_file():
+                        files_changed_set.add(uf)
+                        try:
+                            content = fpath.read_text(encoding="utf-8", errors="replace")
+                        except Exception:
+                            content = ""
+                        flines = content.splitlines()
+                        lines_added += len(flines)
+                        file_chunk = (
+                            f"diff --git a/{uf} b/{uf}\n"
+                            f"new file mode 100644\n"
+                            f"--- /dev/null\n"
+                            f"+++ b/{uf}\n"
+                            f"@@ -0,0 +1,{len(flines)} @@\n"
+                            + "\n".join(f"+{l}" for l in flines)
+                        )
+                        diff_chunks.append(file_chunk)
+
+            except Exception:
+                # If git.Repo fails, fallback to direct filesystem scan below
+                pass
+
+        if not files_changed_set and not git_target.exists():
+            # Fallback for mock worktrees / non-git testing directories
+            try:
+                for fpath in wt_path.rglob("*"):
+                    if fpath.is_file():
+                        rel = fpath.relative_to(wt_path).as_posix()
+                        if rel.startswith(".kris") or rel.startswith(".git"):
+                            continue
+                        if clean_rel and rel != clean_rel:
+                            continue
+                        files_changed_set.add(rel)
+                        try:
+                            content = fpath.read_text(encoding="utf-8", errors="replace")
+                        except Exception:
+                            content = ""
+                        flines = content.splitlines()
+                        lines_added += len(flines)
+                        file_chunk = (
+                            f"diff --git a/{rel} b/{rel}\n"
+                            f"new file mode 100644\n"
+                            f"--- /dev/null\n"
+                            f"+++ b/{rel}\n"
+                            f"@@ -0,0 +1,{len(flines)} @@\n"
+                            + "\n".join(f"+{l}" for l in flines)
+                        )
+                        diff_chunks.append(file_chunk)
+            except Exception:
+                pass
+
+        full_diff = "\n".join(diff_chunks)
+        if len(full_diff.encode("utf-8", errors="replace")) > max_bytes:
+            full_diff = full_diff[:max_bytes] + "\n... [diff truncated at max_bytes limit] ..."
+
+        files_list = sorted(files_changed_set)
+        summary = (
+            f"{len(files_list)} file(s) changed (+{lines_added}, -{lines_removed})"
+            if files_list
+            else "No changes detected."
+        )
+
+        return {
+            "files_changed": files_list,
+            "lines_added": lines_added,
+            "lines_removed": lines_removed,
+            "diff": full_diff,
+            "summary": summary,
+        }

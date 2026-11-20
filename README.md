@@ -2,46 +2,68 @@
 
 Inspired by the concept of JARVIS, **KRIS AI** is a long-term personal AI assistant engineering project. The objective is to build a reliable, modular, secure, and personalized assistant through deliberate, incremental phases.
 
-This repository implements **Phase 1: Minimal AI Core**, **Phase 2: Real AI Provider & Structured Tool Calling**, **Phase 3: Persistent Memory, Multi-Provider Architecture, Planning, Workspace & Controlled Autonomy**, the **Foundation Hardening Phase**, **Phase 4 Step 1: Controlled Autonomous Developer (Task → Plan → Approval Gate)**, and **Phase 4 Step 2: Git Isolation**.
+This repository implements **Phase 1: Minimal AI Core**, **Phase 2: Real AI Provider & Structured Tool Calling**, **Phase 3: Persistent Memory, Multi-Provider Architecture, Planning, Workspace & Controlled Autonomy**, the **Foundation Hardening Phase**, **Phase 4 Step 1: Controlled Autonomous Developer (Task → Plan → Approval Gate)**, **Phase 4 Step 2: Git Isolation**, **Phase 4 Step 3: Controlled Development Tools**, and **Phase 4 Step 4: Controlled Development Orchestration & Plan Step Association**.
 
 ---
 
-## Architecture (Phase 4 Step 2)
+## Architecture (Phase 4 Step 4)
 
-```text
-USER TASK (/plan <task>)
-   │
-   ▼
-Task Intake (UserTask)
-   │
-   ▼
-PlanEngine.generate_plan()
-   │
-   ▼
-Plan Validation (PlanEngine.validate_plan)
-├── Non-empty steps check
-├── Unique step ID check
-├── Dependency reference check
-└── DAG cycle detection (DFS cycle-free)
-   │
-   ▼
-ApprovalManager (State: READY_FOR_APPROVAL)
-   │
-   ▼
-Human Approval Gate (CLI)
-   ├── /reject <plan_id>   ──► State: REJECTED (Zero execution occurred)
-   └── /approve <plan_id>  ──► State: APPROVED (Zero execution occurred yet)
-                                 │
-                                 ▼
-                     Git Isolation (/prepare <plan_id>)
-                     ├── 1. Repository Safety Check (Refuses dirty working tree)
-                     ├── 2. Deterministic Branch Creation (kris/task_<task_id>)
-                     ├── 3. Disposable Worktree Isolation (.kris/workspaces/ws_...)
-                     └── 4. Isolation Context Persistence (READY_FOR_DEVELOPMENT)
-                                 │
-                                 ▼
-                     (Future Phase 4 Step 3: Controlled Development Tools)
-```
+``	ext
+                           USER
+                             │
+                             ▼
+                           TASK
+                             │
+                             ▼
+                        PLAN ENGINE
+                             │
+                             ▼
+                     HUMAN APPROVAL
+                             │
+                             ▼
+                       GIT ISOLATION
+                             │
+                             ▼
+                  READY_FOR_DEVELOPMENT
+                             │
+                             ▼
+                        ORCHESTRATOR
+                             │
+                    ┌────────┴────────┐
+                    ▼                 ▼
+               PLAN STEP         DEPENDENCIES
+                    │                 │
+                    └────────┬────────┘
+                             ▼
+                    STEP AUTHORIZATION
+                             │
+                             ▼
+                   HUMAN CONFIRMATION
+                             │
+                             ▼
+                    DEVELOPMENT TOOLS
+                  ┌────┬────┬────┬────┐
+                  │    │    │    │
+                 READ LIST WRITE EDIT
+                  │    │    │    │
+                  └────┴────┴────┴────┘
+                             │
+                             ▼
+                         VERIFICATION
+                             │
+                    ┌────────┴────────┐
+                    ▼                 ▼
+                  PASS               FAIL
+                    │                 │
+                    ▼                 ▼
+               STEP COMPLETE       STEP FAILED
+                    │
+                    ▼
+                  DIFF
+                    │
+                    ▼
+              HUMAN REVIEW
+``
 
 ### End-to-End Orchestration & Runtime Boundary
 
@@ -106,7 +128,25 @@ The system strictly enforces a **deny-by-default execution boundary**:
 
 ---
 
-## Current Capabilities (Phase 4 Step 2)
+## Current Capabilities (Phase 4 Step 4)
+
+- **Controlled Development Orchestration & Plan Step Association (Phase 4 Step 4)**:
+  - Dedicated Development Orchestrator (DevelopmentOrchestrator): Central coordination engine advancing approved plans one step at a time in MANUAL_STEP execution mode. The application owns the state machine; the LLM cannot self-authorize steps or invent new tasks.
+  - Strict Step Lifecycle State Machine: Enforces valid transitions (PENDING -> READY -> AWAITING_CONFIRMATION -> APPROVED_FOR_EXECUTION -> IN_PROGRESS -> VERIFYING -> COMPLETED), rejecting invalid transitions like PENDING -> COMPLETED.
+  - Application-Enforced DAG Step Dependencies: Evaluates prerequisite step completion before permitting any step to execute. Premature execution attempts are blocked with StepDependencyError.
+  - Real Action-Bound Human Confirmation Gate: Mutating development operations (write_workspace_file, edit_workspace_file) prompt the human user with exact (plan_id, step_id, tool_name, target_path). AI/automated entities (llm, gpt, kris, i) are strictly prohibited from granting confirmation. Confirmations are single-use and cannot be cross-applied to other files or steps.
+  - Step-Level Tool Association: Every development action is strictly attributed to (plan_id, task_id, step_id, workspace_id).
+  - Bounded Execution Limits: Strictly prevents runaway loops with application-controlled limits (max_actions_per_step=10, max_total_actions_per_plan=50, max_retries_per_step=2, max_confirmations_per_step=5).
+  - Verification After Every Step: Automatic non-executing AST and JSON parsing must pass before a step can transition to COMPLETED. Repeated verification failures transition the step to BLOCKED for human intervention.
+  - Read-Only Diff Inspection (GetWorkspaceDiffTool): Inspects unified diffs, modified files, lines added, and lines removed in the active worktree without executing arbitrary git commands, commits, or merges.
+  - Comprehensive Audit Trail: Logs structured chronological events (PLAN_APPROVED, STEP_READY, CONFIRMATION_REQUESTED, CONFIRMATION_GRANTED, TOOL_ACTION_EXECUTED, STEP_COMPLETED, etc.) for complete operational traceability.
+  - Plan Immutability: Approved plans cannot be mutated during execution without triggering a full re-approval cycle.
+- **Controlled Development Tools & Path Jailing (Phase 4 Step 3)**:
+  - Active Context Binding (DevelopmentContext): Dynamically resolves active worktree based strictly on approved plan and isolation context.
+  - Path Jailing: Strict containment inside .kris/workspaces/ws_task_<id>/ blocking traversal (../), null-byte injection, symlinks, and main repo targeting.
+  - Primitives: ReadWorkspaceFileTool (Level 0), ListWorkspaceDirectoryTool (Level 0), WriteWorkspaceFileTool (Level 2), and EditWorkspaceFileTool (Level 2).
+  - Atomic File Writes: Writes to temporary files inside the target directory and atomically replaces targets with os.replace to prevent corrupted partial writes.
+  - Non-Executing Self-Verification: AST parsing (st.parse) for Python and json.loads for JSON without running bytecode or invoking shell commands.
 
 - **Git Isolation & Disposable Worktrees (Phase 4 Step 2)**:
   - Controlled Git Abstraction (`GitManager`): Safe wrapper around `GitPython` exposing narrowly defined operations (`detect_repository`, `get_repository_status`, `create_branch`, `create_worktree`, `remove_worktree`). Zero arbitrary command execution or raw shell strings.
@@ -209,18 +249,19 @@ Launch the interactive terminal interface:
 .\venv\Scripts\python.exe -m app.main
 ```
 
-Try planning and isolation commands:
+Try planning, isolation, and development commands:
 ```text
 /plan Implement user authentication
 /plans
 /approve plan_xxx
 /prepare plan_xxx
 /isolation plan_xxx
+/develop plan_xxx
 ```
 Or standard conversational queries: `hello`, `what time is it?`, or `exit`.
 
 ### 5. Running Automated Tests
-Run the entire 324-test suite (completely offline, zero API keys required):
+Run the entire 367-test suite (completely offline, zero API keys required):
 
 ```powershell
 .\venv\Scripts\python.exe -m unittest discover -s tests -v
@@ -238,3 +279,4 @@ Run the entire 324-test suite (completely offline, zero API keys required):
 - [`docs/FOUNDATION_HARDENING_REPORT.md`](file:///d:/Kris%20AI/docs/FOUNDATION_HARDENING_REPORT.md): Foundation Hardening milestone report covering runtime persistent memory wiring, disposable task workspaces, containment proofs, and interview notes.
 - [`docs/PHASE_4_STEP_1_REPORT.md`](file:///d:/Kris%20AI/docs/PHASE_4_STEP_1_REPORT.md): Phase 4 Step 1 milestone report covering controlled autonomy, task intake, plan validation, approval manager, and human security boundary.
 - [`docs/PHASE_4_STEP_2_REPORT.md`](file:///d:/Kris%20AI/docs/PHASE_4_STEP_2_REPORT.md): Phase 4 Step 2 milestone report covering Git isolation, safe branch generation, worktree sandboxing, and non-execution invariant.
+- [`docs/PHASE_4_STEP_3_REPORT.md`](file:///d:/Kris%20AI/docs/PHASE_4_STEP_3_REPORT.md): Phase 4 Step 3 milestone report covering controlled development tools, workspace path jailing, non-executing verification, and strict security invariants.

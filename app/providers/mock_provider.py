@@ -89,3 +89,11 @@ class MockProvider(AIProvider):
             },
         )
 
+    def check_status(self) -> dict[str, Any]:
+        """Return mock provider configuration and reachability status."""
+        return {
+            "configured": True,
+            "configuration_status": "configured (in-memory mock)",
+            "reachability_status": "ready (offline test double)",
+        }
+

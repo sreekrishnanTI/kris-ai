@@ -137,6 +137,37 @@ class TestConfig(unittest.TestCase):
         s2 = get_settings()
         self.assertIs(s1, s2)
 
+    def test_ai_timeout_seconds_valid_configuration(self) -> None:
+        """Verify AI_TIMEOUT_SECONDS and PROVIDER_TIMEOUT_SECONDS parse correctly."""
+        with patch.dict(os.environ, {"AI_TIMEOUT_SECONDS": "45.0"}, clear=True):
+            settings = load_settings(env_file_path="non_existent_file.env")
+            self.assertEqual(settings.ai_timeout_seconds, 45.0)
+            self.assertEqual(settings.to_safe_dict()["ai_timeout_seconds"], 45.0)
+
+        with patch.dict(os.environ, {"PROVIDER_TIMEOUT_SECONDS": "90"}, clear=True):
+            settings = load_settings(env_file_path="non_existent_file.env")
+            self.assertEqual(settings.ai_timeout_seconds, 90.0)
+
+    def test_ai_timeout_seconds_boundary_validation(self) -> None:
+        """Verify AI_TIMEOUT_SECONDS enforces inclusive range 5.0 to 600.0."""
+        # Value too low (< 5.0)
+        with patch.dict(os.environ, {"AI_TIMEOUT_SECONDS": "4.9"}, clear=True):
+            with self.assertRaises(ConfigValidationError) as ctx:
+                load_settings(env_file_path="non_existent_file.env")
+            self.assertIn("between 5.0 and 600.0", str(ctx.exception))
+
+        # Value too high (> 600.0)
+        with patch.dict(os.environ, {"AI_TIMEOUT_SECONDS": "600.1"}, clear=True):
+            with self.assertRaises(ConfigValidationError) as ctx:
+                load_settings(env_file_path="non_existent_file.env")
+            self.assertIn("between 5.0 and 600.0", str(ctx.exception))
+
+        # Non-numeric string
+        with patch.dict(os.environ, {"AI_TIMEOUT_SECONDS": "sixty"}, clear=True):
+            with self.assertRaises(ConfigValidationError) as ctx:
+                load_settings(env_file_path="non_existent_file.env")
+            self.assertIn("must be a number", str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

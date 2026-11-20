@@ -49,6 +49,7 @@ class Settings:
     memory_db_path: Optional[str] = None
     max_short_term_messages: int = 20
     max_input_length: int = 2000
+    ai_timeout_seconds: Optional[float] = None
 
     def __repr__(self) -> str:
         """Redact secrets when printing or logging the configuration object."""
@@ -64,7 +65,8 @@ class Settings:
             f"memory_backend={self.memory_backend!r}, "
             f"memory_db_path={self.memory_db_path!r}, "
             f"max_short_term_messages={self.max_short_term_messages}, "
-            f"max_input_length={self.max_input_length}"
+            f"max_input_length={self.max_input_length}, "
+            f"ai_timeout_seconds={self.ai_timeout_seconds}"
             f")"
         )
 
@@ -81,6 +83,7 @@ class Settings:
             "memory_db_path": self.memory_db_path,
             "max_short_term_messages": self.max_short_term_messages,
             "max_input_length": self.max_input_length,
+            "ai_timeout_seconds": self.ai_timeout_seconds,
         }
 
 
@@ -94,6 +97,7 @@ def _validate_settings(
     max_short_term_messages: int,
     max_input_length: int,
     memory_backend: str = "sqlite",
+    ai_timeout_seconds: Optional[float] = None,
 ) -> None:
     """Validate settings against security and operational boundaries."""
     if not app_name or not app_name.strip():
@@ -140,6 +144,12 @@ def _validate_settings(
         raise ConfigValidationError(
             f"MAX_INPUT_LENGTH must be between 10 and 10000 (got {max_input_length})."
         )
+
+    if ai_timeout_seconds is not None:
+        if not (5.0 <= ai_timeout_seconds <= 600.0):
+            raise ConfigValidationError(
+                f"AI_TIMEOUT_SECONDS must be between 5.0 and 600.0 (got {ai_timeout_seconds})."
+            )
 
 
 def load_settings(env_file_path: Optional[Path | str] = None) -> Settings:
@@ -195,6 +205,16 @@ def load_settings(env_file_path: Optional[Path | str] = None) -> Settings:
             f"MAX_INPUT_LENGTH must be an integer (got '{raw_max_input}')."
         ) from exc
 
+    raw_timeout = os.getenv("AI_TIMEOUT_SECONDS") or os.getenv("PROVIDER_TIMEOUT_SECONDS")
+    ai_timeout_seconds: Optional[float] = None
+    if raw_timeout is not None and raw_timeout.strip():
+        try:
+            ai_timeout_seconds = float(raw_timeout.strip())
+        except ValueError as exc:
+            raise ConfigValidationError(
+                f"AI_TIMEOUT_SECONDS must be a number (got '{raw_timeout}')."
+            ) from exc
+
     _validate_settings(
         app_name=app_name,
         app_env=app_env,
@@ -205,6 +225,7 @@ def load_settings(env_file_path: Optional[Path | str] = None) -> Settings:
         max_short_term_messages=max_short_term_messages,
         max_input_length=max_input_length,
         memory_backend=memory_backend,
+        ai_timeout_seconds=ai_timeout_seconds,
     )
 
     return Settings(
@@ -218,6 +239,7 @@ def load_settings(env_file_path: Optional[Path | str] = None) -> Settings:
         memory_db_path=memory_db_path,
         max_short_term_messages=max_short_term_messages,
         max_input_length=max_input_length,
+        ai_timeout_seconds=ai_timeout_seconds,
     )
 
 

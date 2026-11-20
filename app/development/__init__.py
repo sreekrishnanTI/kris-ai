@@ -1,0 +1,67 @@
+"""Controlled Development & Orchestration subsystem for KRIS AI (Phase 4 Steps 3 & 4)."""
+
+from app.development.context import DevelopmentContext
+from app.development.exceptions import (
+    ActionLimitExceededError,
+    ActiveContextNotFoundError,
+    ConfirmationMismatchError,
+    ConfirmationRequiredError,
+    CrossTaskAccessError,
+    DevelopmentError,
+    EditConflictError,
+    FileLimitExceededError,
+    GitMetadataAccessError,
+    InvalidStepTransitionError,
+    IsolationNotReadyError,
+    OrchestrationError,
+    PlanImmutableError,
+    PlanNotApprovedError,
+    StepDependencyError,
+    StepNotExecutableError,
+    VerificationFailedError,
+)
+from app.development.orchestrator import (
+    ActionConfirmation,
+    AuditEvent,
+    DevelopmentOrchestrator,
+    ExecutionMode,
+    StepExecutionResult,
+)
+from app.development.tools import (
+    EditWorkspaceFileTool,
+    GetWorkspaceDiffTool,
+    ListWorkspaceDirectoryTool,
+    ReadWorkspaceFileTool,
+    WriteWorkspaceFileTool,
+)
+
+__all__ = [
+    "ActionConfirmation",
+    "ActionLimitExceededError",
+    "ActiveContextNotFoundError",
+    "AuditEvent",
+    "ConfirmationMismatchError",
+    "ConfirmationRequiredError",
+    "CrossTaskAccessError",
+    "DevelopmentContext",
+    "DevelopmentError",
+    "DevelopmentOrchestrator",
+    "EditConflictError",
+    "EditWorkspaceFileTool",
+    "ExecutionMode",
+    "FileLimitExceededError",
+    "GetWorkspaceDiffTool",
+    "GitMetadataAccessError",
+    "InvalidStepTransitionError",
+    "IsolationNotReadyError",
+    "ListWorkspaceDirectoryTool",
+    "OrchestrationError",
+    "PlanImmutableError",
+    "PlanNotApprovedError",
+    "ReadWorkspaceFileTool",
+    "StepDependencyError",
+    "StepExecutionResult",
+    "StepNotExecutableError",
+    "VerificationFailedError",
+    "WriteWorkspaceFileTool",
+]
