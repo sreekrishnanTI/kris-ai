@@ -39,6 +39,12 @@ DEFAULT_TIMEOUT_SECONDS = 60.0
 MAX_REQUEST_ATTEMPTS = 2
 DEFAULT_RETRY_BACKOFF_SECONDS = 0.5
 RETRYABLE_HTTP_STATUSES = {500, 502, 503}
+
+NO_TOOLS_NOTICE = (
+    "IMPORTANT: The current model cannot call tools, so you cannot save notes, to-dos or reminders, "
+    "or read them. Never say you did. If the user asks for one, tell them to use the commands "
+    "/note, /todo, /remind <text> @ <when>, /today, or to switch to a model that supports tools."
+)
 MAX_RATE_LIMIT_RETRY_SECONDS = 2.0
 
 
@@ -186,6 +192,11 @@ class OllamaProvider(AIProvider):
                             self.model,
                         )
                         payload.pop("tools", None)
+                        # Without this the model claims to have saved reminders/notes that do not exist
+                        payload["messages"] = payload["messages"] + [{
+                            "role": "system",
+                            "content": NO_TOOLS_NOTICE,
+                        }]
                         request_body = json.dumps(payload).encode("utf-8")
                         continue
 

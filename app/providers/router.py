@@ -73,11 +73,17 @@ class ProviderRouter:
                     **timeout_kwargs,
                 )
             elif name == "ollama":
-                return OllamaProvider(
+                chat = OllamaProvider(
                     model=active_settings.ai_model,
                     settings=active_settings,
                     **timeout_kwargs,
                 )
+                tool_model = active_settings.ai_tool_model
+                if tool_model and tool_model != active_settings.ai_model:
+                    from app.providers.dual_provider import DualModelProvider
+                    tools = OllamaProvider(model=tool_model, settings=active_settings, **timeout_kwargs)
+                    return DualModelProvider(tool_provider=tools, chat_provider=chat, settings=active_settings)
+                return chat
         except Exception as exc:
             if fallback_to_mock:
                 return MockProvider(model=active_settings.ai_model, settings=active_settings)

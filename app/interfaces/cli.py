@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import os
 import sys
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 
 from app.core.agent import Agent, AgentResponse
 from app.core.logging import get_logger
@@ -66,6 +66,7 @@ class CLI:
         input_fn: Optional[Callable[[str], str]] = None,
         output_fn: Optional[Callable[[str], None]] = None,
         use_color: Optional[bool] = None,
+        personal_store: Optional[Any] = None,
     ) -> None:
         """Initialize the CLI with dependency-injected I/O hooks.
         
@@ -80,6 +81,93 @@ class CLI:
         self._output_fn: Callable[[str], None] = output_fn if output_fn is not None else print
         self._use_color: bool = use_color if use_color is not None else _detect_color_support()
         self._running: bool = False
+        self._personal = personal_store
+
+    def notify_reminder(self, reminder: Any) -> None:
+        """Deliver a due reminder in the terminal and as a desktop popup."""
+        from app.personal import format_due, show_desktop_popup
+
+        header = "\033[1;33mREMINDER:\033[0m" if self._use_color else "REMINDER:"
+        self._output_fn(f"\n{header} {reminder.text}  (due {format_due(reminder.due_at)})\n")
+        show_desktop_popup("KRIS reminder", reminder.text)
+
+    def _handle_personal_command(self, cmd: str, arg: str) -> bool:
+        """Direct, model-free commands for notes, to-dos and reminders."""
+        from app.personal import TimeParseError, format_due, parse_when
+
+        store = self._personal
+        out = self._output_fn
+        if store is None:
+            out("\nNotes, to-dos and reminders are not available in this session.\n")
+            return True
+
+        def fmt_todos(todos: list[Any]) -> list[str]:
+            return [
+                f"  [{t.id}] {t.text}" + (f"  (due {format_due(t.due_at)})" if t.due_at else "")
+                for t in todos
+            ] or ["  (none)"]
+
+        def fmt_reminders(reminders: list[Any]) -> list[str]:
+            return [f"  [{r.id}] {format_due(r.due_at)} - {r.text}" for r in reminders] or ["  (none)"]
+
+        try:
+            if cmd == "/note":
+                if not arg:
+                    out("\nUsage: /note <text>\n")
+                else:
+                    note = store.add_note(arg)
+                    out(f"\nSaved note [{note.id}].\n")
+            elif cmd == "/notes":
+                notes = store.search_notes(arg)
+                lines = [f"  [{n.id}] {n.text}" for n in notes] or ["  (none)"]
+                out("\nNOTES" + (f" matching '{arg}'" if arg else "") + ":\n" + "\n".join(lines) + "\n")
+            elif cmd == "/todo":
+                if not arg:
+                    out("\nUsage: /todo <text> [@ <when>]   e.g. /todo Pay rent @ friday 10am\n")
+                else:
+                    text, _, when = arg.partition("@")
+                    due = parse_when(when) if when.strip() else None
+                    todo = store.add_todo(text, due)
+                    out(f"\nAdded to-do [{todo.id}]" + (f" due {format_due(todo.due_at)}" if due else "") + ".\n")
+            elif cmd == "/todos":
+                out("\nTO-DO:\n" + "\n".join(fmt_todos(store.list_todos())) + "\n")
+            elif cmd == "/done":
+                if not arg.isdigit():
+                    out("\nUsage: /done <todo id>\n")
+                else:
+                    todo = store.complete_todo(int(arg))
+                    out(f"\nDone: {todo.text}\n" if todo else f"\nNo to-do with id {arg}.\n")
+            elif cmd == "/remind":
+                text, sep, when = arg.partition("@")
+                if not sep or not text.strip() or not when.strip():
+                    out("\nUsage: /remind <text> @ <when>   e.g. /remind Call mom @ in 30 minutes\n")
+                else:
+                    reminder = store.add_reminder(text, parse_when(when))
+                    out(f"\nReminder [{reminder.id}] set for {format_due(reminder.due_at)}.\n")
+            elif cmd == "/reminders":
+                out("\nUPCOMING REMINDERS:\n" + "\n".join(fmt_reminders(store.list_reminders())) + "\n")
+            elif cmd == "/cancel":
+                if not arg.isdigit():
+                    out("\nUsage: /cancel <reminder id>\n")
+                else:
+                    ok = store.cancel_reminder(int(arg))
+                    out(f"\nCancelled reminder [{arg}].\n" if ok else f"\nNo pending reminder with id {arg}.\n")
+            elif cmd == "/today":
+                import datetime as dt
+
+                end_of_today = dt.datetime.combine(dt.date.today(), dt.time.max).isoformat()
+                todays = [r for r in store.list_reminders() if r.due_at <= end_of_today]
+                todos = store.list_todos()
+                out(
+                    f"\nTODAY - {dt.date.today().strftime('%A %d %B %Y')}\n"
+                    "\nReminders today:\n" + "\n".join(fmt_reminders(todays)) +
+                    "\n\nOpen to-dos:\n" + "\n".join(fmt_todos(todos)) + "\n"
+                )
+            else:
+                return False
+        except (TimeParseError, ValueError) as exc:
+            out(f"\n{exc}\n")
+        return True
 
     @property
     def agent(self) -> Agent:
@@ -93,7 +181,10 @@ class CLI:
     def render_response(self, response: AgentResponse) -> None:
         """Render the structured AgentResponse to the user output stream."""
         if response.success:
-            header = "\033[1;36mKRIS:\033[0m" if self._use_color else "KRIS:"
+            # With two models configured, show which one answered
+            routed = getattr(getattr(self._agent, "provider", None), "last_model", None)
+            label = f"KRIS [{routed}]:" if isinstance(routed, str) else "KRIS:"
+            header = f"\033[1;36m{label}\033[0m" if self._use_color else label
             self._output_fn(f"\n{header}\n{response.content}\n")
         else:
             header = "\033[1;31mKRIS ERROR:\033[0m" if self._use_color else "KRIS ERROR:"
@@ -240,6 +331,18 @@ class CLI:
             "",
             "CONVERSATIONAL USAGE:",
             "  Type any query or prompt to interact with the assistant.",
+            "  e.g. 'remind me to drink water in 30 minutes', 'add buy milk to my todo list'",
+            "",
+            "DAILY LIFE (works without the AI model):",
+            "  /today                    - Today's reminders and open to-dos",
+            "  /note <text>              - Save a note",
+            "  /notes [keyword]          - List or search notes",
+            "  /todo <text> [@ <when>]   - Add a to-do, optionally with a due time",
+            "  /todos                    - List open to-dos",
+            "  /done <id>                - Mark a to-do as done",
+            "  /remind <text> @ <when>   - Set a reminder (e.g. @ in 20 minutes, @ tomorrow 9am)",
+            "  /reminders                - List upcoming reminders",
+            "  /cancel <id>              - Cancel a reminder",
             "",
             "PLANNING COMMANDS:",
             "  /plan <task description>  - Create and preview a new development plan",
@@ -302,6 +405,9 @@ class CLI:
         if cmd in {"/help", "help"}:
             self._output_fn("\n" + self.format_help_display() + "\n")
             return True
+
+        if cmd in {"/note", "/notes", "/todo", "/todos", "/done", "/remind", "/reminders", "/cancel", "/today"}:
+            return self._handle_personal_command(cmd, arg)
 
         elif cmd == "/status":
             try:

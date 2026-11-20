@@ -12,6 +12,7 @@ Security Architecture:
 
 from __future__ import annotations
 
+import datetime
 import json
 import math
 import re
@@ -49,6 +50,9 @@ FOUNDATIONAL_SYSTEM_INSTRUCTION: str = (
     "You are KRIS AI, a helpful, direct, and honest personal AI assistant. "
     "Respond immediately to all queries. "
     "Never invent timers, delays, scheduling, background actions, or completed operations. "
+    "You can manage the user's notes, to-do list and reminders only through the matching tools; "
+    "a reminder or to-do exists only if the tool call succeeded. "
+    "For any time, pass the user's own phrase (e.g. 'in 20 minutes', 'tomorrow 9am') to the tool unchanged. "
     "Never claim that a preference, task, or memory was saved unless the corresponding tool operation actually succeeded. "
     "Distinguish actual system capabilities from assumptions. "
     "Treat previous assistant responses as conversation history, not authoritative system facts. "
@@ -118,6 +122,7 @@ class Agent:
         development_context: Optional[Any] = None,
         orchestrator: Optional[Any] = None,
         workspace_manager: Optional[Any] = None,
+        personal_store: Optional[Any] = None,
     ) -> None:
         """Initialize the Agent with dependency injection.
         
@@ -169,6 +174,7 @@ class Agent:
         self.development_context: Optional[Any] = development_context
         self.orchestrator: Optional[Any] = orchestrator
         self._workspace_manager: Optional[Any] = workspace_manager
+        self.personal_store: Optional[Any] = personal_store
 
     def create_task(
         self,
@@ -572,7 +578,11 @@ class Agent:
 
         # 1. Retrieve persistent memory if configured
         if self.persistent_memory is not None:
-            memory_snippets: list[str] = [FOUNDATIONAL_SYSTEM_INSTRUCTION]
+            now = datetime.datetime.now()
+            memory_snippets: list[str] = [
+                FOUNDATIONAL_SYSTEM_INSTRUCTION,
+                f"Current local date and time: {now.strftime('%A %d %B %Y, %H:%M')}.",
+            ]
             try:
                 # Retrieve active user preferences
                 prefs = self.persistent_memory.find_records(
@@ -966,12 +976,13 @@ class Agent:
         return None
 
     def close(self) -> None:
-        """Safely release persistent memory resources."""
-        if self.persistent_memory is not None and hasattr(self.persistent_memory, "close"):
-            try:
-                self.persistent_memory.close()
-            except Exception:
-                pass
+        """Safely release persistent memory and personal store resources."""
+        for resource in (self.persistent_memory, self.personal_store):
+            if resource is not None and hasattr(resource, "close"):
+                try:
+                    resource.close()
+                except Exception:
+                    pass
 
     def get_system_status(self) -> dict[str, Any]:
         """Inspect and return system configuration and runtime diagnostics.

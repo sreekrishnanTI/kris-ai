@@ -260,7 +260,27 @@ Try planning, isolation, and development commands:
 ```
 Or standard conversational queries: `hello`, `what time is it?`, or `exit`.
 
-### 5. Running Automated Tests
+### 5. Daily Life: Notes, To-dos & Reminders
+
+Ask in plain language ("remind me to call mom in 30 minutes", "add buy milk to my todos",
+"what's on my list?") or use the direct commands, which work even without the AI model:
+
+```text
+/today                     Today's reminders and open to-dos
+/remind Call mom @ in 30 minutes
+/todo Pay rent @ friday 10am
+/note Passport is in the blue drawer
+/notes [keyword]   /todos   /reminders   /done <id>   /cancel <id>
+```
+
+Reminders pop up as a Windows notification while KRIS is running; reminders that came due while
+KRIS was closed are shown at the next start. Everything is stored locally in `data/kris_personal.db`.
+
+**Model choice:** chatting about reminders needs a model with tool support (check with
+`ollama show <model>`; look for `tools` under Capabilities). `qwen3.5:2b-q4_K_M` works and fits a 4 GB GPU.
+`dolphin-llama3:8b` has no tool support: it can chat, but it cannot save anything, so use the slash commands with it.
+
+### 6. Running Automated Tests
 Run the entire 367-test suite (completely offline, zero API keys required):
 
 ```powershell

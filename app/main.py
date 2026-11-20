@@ -67,6 +67,13 @@ def create_agent(settings: Optional[Settings] = None) -> Agent:
             Path(db_path).parent.mkdir(parents=True, exist_ok=True)
         persistent_memory = SQLitePersistentMemory(db_path=db_path)
 
+    # 2b. Personal store (notes, to-dos, reminders) lives next to the memory database
+    from app.personal import PersonalStore, PERSONAL_TOOL_NAMES, create_personal_tools
+    if settings.memory_backend.lower() == "sqlite":
+        personal_store = PersonalStore(str(Path(db_path).parent / "kris_personal.db"))
+    else:
+        personal_store = PersonalStore(":memory:")
+
     # 3. Short-Term Memory (In-process conversation window)
     memory = ShortTermMemory(settings=settings)
 
@@ -86,6 +93,7 @@ def create_agent(settings: Optional[Settings] = None) -> Agent:
             "write_workspace_file",
             "edit_workspace_file",
             "get_workspace_diff",
+            *PERSONAL_TOOL_NAMES,
         ]),
     )
 
@@ -94,6 +102,8 @@ def create_agent(settings: Optional[Settings] = None) -> Agent:
         settings=settings,
         persistent_memory=persistent_memory,
     )
+    for personal_tool in create_personal_tools(personal_store):
+        tool_registry.register(personal_tool)
 
     # 6. Planning & Human Approval Manager
     from app.planning.approval import ApprovalManager
@@ -154,16 +164,24 @@ def create_agent(settings: Optional[Settings] = None) -> Agent:
         development_context=dev_context,
         orchestrator=orchestrator,
         workspace_manager=workspace_manager,
+        personal_store=personal_store,
     )
 
 
 def main() -> None:
     """Initialize subsystems and run the interactive CLI loop."""
+    from app.personal import ReminderNotifier
+
     agent = create_agent()
+    notifier = None
     try:
-        cli = CLI(agent=agent)
+        cli = CLI(agent=agent, personal_store=agent.personal_store)
+        notifier = ReminderNotifier(agent.personal_store, on_due=cli.notify_reminder)
+        notifier.start()
         cli.run()
     finally:
+        if notifier is not None:
+            notifier.stop()
         agent.close()
 
 

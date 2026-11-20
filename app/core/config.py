@@ -50,6 +50,7 @@ class Settings:
     max_short_term_messages: int = 20
     max_input_length: int = 2000
     ai_timeout_seconds: Optional[float] = None
+    ai_tool_model: Optional[str] = None
 
     def __repr__(self) -> str:
         """Redact secrets when printing or logging the configuration object."""
@@ -66,7 +67,8 @@ class Settings:
             f"memory_db_path={self.memory_db_path!r}, "
             f"max_short_term_messages={self.max_short_term_messages}, "
             f"max_input_length={self.max_input_length}, "
-            f"ai_timeout_seconds={self.ai_timeout_seconds}"
+            f"ai_timeout_seconds={self.ai_timeout_seconds}, "
+            f"ai_tool_model={self.ai_tool_model!r}"
             f")"
         )
 
@@ -84,6 +86,7 @@ class Settings:
             "max_short_term_messages": self.max_short_term_messages,
             "max_input_length": self.max_input_length,
             "ai_timeout_seconds": self.ai_timeout_seconds,
+            "ai_tool_model": self.ai_tool_model,
         }
 
 
@@ -215,6 +218,8 @@ def load_settings(env_file_path: Optional[Path | str] = None) -> Settings:
                 f"AI_TIMEOUT_SECONDS must be a number (got '{raw_timeout}')."
             ) from exc
 
+    ai_tool_model = (os.getenv("AI_TOOL_MODEL") or "").strip() or None
+
     _validate_settings(
         app_name=app_name,
         app_env=app_env,
@@ -240,6 +245,7 @@ def load_settings(env_file_path: Optional[Path | str] = None) -> Settings:
         max_short_term_messages=max_short_term_messages,
         max_input_length=max_input_length,
         ai_timeout_seconds=ai_timeout_seconds,
+        ai_tool_model=ai_tool_model,
     )
 
 
