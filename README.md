@@ -281,15 +281,29 @@ Ask in plain language ("remind me to call mom in 30 minutes", "add buy milk to m
 "what's on my list?") or use the direct commands, which work even without the AI model:
 
 ```text
-/today                     Today's reminders and open to-dos
+/today                     Your day: today's reminders, overdue and open to-dos
 /remind Call mom @ in 30 minutes
+/remind Take medicine @ every day 8am
 /todo Pay rent @ friday 10am
 /note Passport is in the blue drawer
 /notes [keyword]   /todos   /reminders   /done <id>   /cancel <id>
+/snooze <id> [minutes]     /delnote <id>   /deltodo <id>
 ```
 
-Reminders pop up as a Windows notification while KRIS is running; reminders that came due while
-KRIS was closed are shown at the next start. Everything is stored locally in `data/kris_personal.db`.
+**Repeating reminders:** `every day 8am`, `every weekday 9am`, `every monday 10am`,
+`every month on the 1st 9am`, `every 2 hours` (at least 15 minutes apart). Cancelling one stops the repeat.
+If the PC was off, a missed repeat fires once and then continues on schedule.
+
+Reminders pop up as a Windows notification while KRIS is running; click **Yes** on the popup (or
+**Snooze 10 min** in the web app) to be reminded again in 10 minutes. Reminders that came due while
+KRIS was closed are shown at the next start. You can also say "move my dentist reminder to 5pm" or
+"change the rent to-do to Monday". Deleting is never done by the AI, only by you with `/delnote`, `/deltodo`.
+
+**Daily briefing:** once a day at 08:00 (or when KRIS first runs after that) KRIS shows today's reminders,
+overdue and due-today to-dos. Change the time with `KRIS_BRIEFING_TIME=07:30` in `.env`, or turn it off
+with `KRIS_BRIEFING_TIME=off`. The web app also shows it whenever you open a fresh session.
+
+Everything is stored locally in `data/kris_personal.db`.
 
 **Model choice:** chatting about reminders needs a model with tool support (check with
 `ollama show <model>`; look for `tools` under Capabilities). `qwen3.5:2b-q4_K_M` works and fits a 4 GB GPU.

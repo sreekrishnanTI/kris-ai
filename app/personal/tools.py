@@ -1,17 +1,19 @@
 """Daily-life assistant tools: notes, to-dos and reminders.
 
-All tools act only on the user's own local PersonalStore. Adding and completing
-items is LEVEL_1 (safe, reversible, user-owned data); listing is LEVEL_0. No
-tool can delete data; deletion is left to the human.
+All tools act only on the user's own local PersonalStore. Adding, editing and
+completing items is LEVEL_1 (safe, reversible, user-owned data); listing is
+LEVEL_0. No tool can delete data; deletion is left to the human.
 """
 
 from __future__ import annotations
 
 import datetime as dt
-from typing import Any, Optional
+import re
+from typing import Any, Callable, Optional
 
 from app.personal.store import MAX_ITEM_LENGTH, MAX_NOTE_LENGTH, PersonalStore
-from app.personal.timeparse import TimeParseError, parse_when
+from app.personal.timeparse import (TimeParseError, describe_repeat, find_repeat_phrase, fix_meridiem,
+                                    parse_repeat, parse_when, strip_time_words)
 from app.tools.base import AutonomyLevel, BaseTool, ToolValidationError
 
 WHEN_HELP = (
@@ -51,6 +53,28 @@ def _resolve_when(text: str) -> dt.datetime:
         return parse_when(text)
     except TimeParseError as exc:
         raise ToolValidationError(str(exc)) from None
+
+
+def _find_one(items: list[Any], find: str, label: str) -> Any:
+    """Pick the single item whose text contains every word of `find` (or whose id is `find`).
+
+    Small models are unreliable with numeric ids, so edits identify items by their words.
+    """
+    find = str(find or "").strip()
+    if find.isdigit():
+        matches = [i for i in items if i.id == int(find)]
+    else:
+        words = [w for w in re.findall(r"\w+", find.lower()) if len(w) > 1]
+        if not words:
+            raise ToolValidationError(f"Say which {label} to change, e.g. 'dentist'.")
+        matches = [i for i in items if all(w in i.text.lower() for w in words)]
+    if len(matches) == 1:
+        return matches[0]
+    if not matches:
+        names = "; ".join(f"'{i.text}'" for i in items[:15]) or "none"
+        raise ToolValidationError(f"No {label} matches '{find}'. Current ones: {names}.")
+    names = "; ".join(f"[{i.id}] '{i.text}'" for i in matches[:10])
+    raise ToolValidationError(f"Several {label}s match '{find}': {names}. Ask the user which one they mean.")
 
 
 def _positive_id(arguments: dict[str, Any]) -> int:
@@ -172,11 +196,49 @@ class CompleteTodoTool(BaseTool):
         return {"status": "done", "id": todo.id, "text": todo.text}
 
 
+class UpdateTodoTool(BaseTool):
+    def __init__(self, store: PersonalStore) -> None:
+        super().__init__(
+            name="update_todo",
+            description=(
+                "Change the due time or wording of one of the user's open to-dos. 'find' is a word from "
+                "the to-do (e.g. 'rent'). Pass 'due' to reschedule and 'new_text' only if the user wants it "
+                "reworded. " + WHEN_HELP
+            ),
+            autonomy_level=AutonomyLevel.LEVEL_1,
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "find": {"type": "string", "maxLength": 100},
+                    "due": {"type": "string", "maxLength": 60},
+                    "new_text": {"type": "string", "maxLength": MAX_ITEM_LENGTH},
+                },
+                "required": ["find"],
+                "additionalProperties": False,
+            },
+        )
+        self.store = store
+
+    def _run(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        if not arguments.get("new_text") and not arguments.get("due"):
+            raise ToolValidationError("Give a new 'due' and/or 'new_text'.")
+        target = _find_one(self.store.list_todos(), arguments["find"], "to-do")
+        due = _resolve_when(arguments["due"]) if arguments.get("due") else None
+        todo = self.store.update_todo(target.id, arguments.get("new_text") or None, due)
+        if todo is None:
+            raise ToolValidationError("That to-do is no longer open.")
+        return {"status": "updated", "id": todo.id, "text": todo.text, "due": format_due(todo.due_at)}
+
+
 class AddReminderTool(BaseTool):
     def __init__(self, store: PersonalStore) -> None:
         super().__init__(
             name="add_reminder",
-            description="Schedule a reminder; KRIS will pop up a notification at that time. " + WHEN_HELP,
+            description=(
+                "Schedule a reminder; KRIS will pop up a notification at that time. " + WHEN_HELP +
+                " For repeating reminders pass e.g. 'every day 8am', 'every weekday 9am', "
+                "'every monday 10am', 'every month on the 1st 9am' or 'every 2 hours'."
+            ),
             autonomy_level=AutonomyLevel.LEVEL_1,
             input_schema={
                 "type": "object",
@@ -189,16 +251,77 @@ class AddReminderTool(BaseTool):
             },
         )
         self.store = store
+        self.user_message: Callable[[], str] = lambda: ""  # wired to the agent's current input
+        self._turn: tuple[str, dict[tuple[str, Optional[str]], int]] = ("", {})
 
     def _run(self, arguments: dict[str, Any]) -> dict[str, Any]:
-        reminder = self.store.add_reminder(arguments["text"], _resolve_when(arguments["when"]))
-        return {
-            "status": "scheduled",
-            "id": reminder.id,
-            "text": reminder.text,
-            "when": format_due(reminder.due_at),
-            "from_now": _from_now(reminder.due_at),
-        }
+        # Small models make predictable slips; the user's own words are the source of truth.
+        said = self.user_message()
+        try:
+            repeat = parse_repeat(arguments["when"])
+            if repeat is None:  # "every day" dropped from 'when'
+                phrase = find_repeat_phrase(said)
+                repeat = parse_repeat(phrase) if phrase else None
+        except TimeParseError as exc:
+            raise ToolValidationError(str(exc)) from None
+        if repeat:
+            rule, due = repeat
+        else:
+            rule, due = None, fix_meridiem(_resolve_when(arguments["when"]), said)  # "5pm" passed as "05:00"
+        # Time words belong in 'when', not in the text; fall back to the user's words if nothing is left
+        text = strip_time_words(arguments["text"]) or strip_time_words(said) or arguments["text"]
+
+        # The same reminder requested twice while handling one message is created once
+        if self._turn[0] != said:
+            self._turn = (said, {})
+        key = (due.replace(microsecond=0).isoformat(), rule)
+        existing = self.store.get_reminder(self._turn[1][key]) if key in self._turn[1] and said else None
+        if existing is not None and existing.status == "pending":
+            return {"status": "already scheduled", **_reminder_info(existing), "from_now": _from_now(existing.due_at)}
+        reminder = self.store.add_reminder(text, due, repeat=rule)
+        self._turn[1][key] = reminder.id
+        return {"status": "scheduled", **_reminder_info(reminder), "from_now": _from_now(reminder.due_at)}
+
+
+def _reminder_info(reminder: Any) -> dict[str, Any]:
+    # Always state the repeat explicitly; small models otherwise guess for one-off reminders
+    repeats = describe_repeat(reminder.repeat, reminder.due_at) if reminder.repeat else "no (one-time)"
+    return {"id": reminder.id, "text": reminder.text, "when": format_due(reminder.due_at), "repeats": repeats}
+
+
+class UpdateReminderTool(BaseTool):
+    def __init__(self, store: PersonalStore) -> None:
+        super().__init__(
+            name="update_reminder",
+            description=(
+                "Move or rename one of the user's pending reminders. 'find' is a word from the reminder "
+                "(e.g. 'dentist'). Pass 'when' to move it and 'new_text' only if the user wants it renamed. "
+                "For a repeating reminder, 'when' moves only its next occurrence. " + WHEN_HELP
+            ),
+            autonomy_level=AutonomyLevel.LEVEL_1,
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "find": {"type": "string", "maxLength": 100},
+                    "when": {"type": "string", "maxLength": 60},
+                    "new_text": {"type": "string", "maxLength": MAX_ITEM_LENGTH},
+                },
+                "required": ["find"],
+                "additionalProperties": False,
+            },
+        )
+        self.store = store
+        self.user_message: Callable[[], str] = lambda: ""  # wired to the agent's current input
+
+    def _run(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        if not arguments.get("new_text") and not arguments.get("when"):
+            raise ToolValidationError("Give a new 'when' and/or 'new_text'.")
+        target = _find_one(self.store.list_reminders(), arguments["find"], "reminder")
+        due = fix_meridiem(_resolve_when(arguments["when"]), self.user_message()) if arguments.get("when") else None
+        reminder = self.store.update_reminder(target.id, arguments.get("new_text") or None, due)
+        if reminder is None:
+            raise ToolValidationError("That reminder is no longer pending.")
+        return {"status": "updated", **_reminder_info(reminder), "from_now": _from_now(reminder.due_at)}
 
 
 class ListRemindersTool(BaseTool):
@@ -215,7 +338,7 @@ class ListRemindersTool(BaseTool):
         reminders = self.store.list_reminders()
         return {
             "count": len(reminders),
-            "reminders": [{"id": r.id, "text": r.text, "when": format_due(r.due_at)} for r in reminders],
+            "reminders": [_reminder_info(r) for r in reminders],
         }
 
 
@@ -342,14 +465,16 @@ PERSONAL_TOOL_CLASSES = (
     AddTodoTool,
     ListTodosTool,
     CompleteTodoTool,
+    UpdateTodoTool,
     AddReminderTool,
     ListRemindersTool,
+    UpdateReminderTool,
     CancelReminderTool,
 )
 
 PERSONAL_TOOL_NAMES = frozenset(
-    {"add_note", "search_notes", "add_todo", "list_todos", "complete_todo",
-     "add_reminder", "list_reminders", "cancel_reminder"}
+    {"add_note", "search_notes", "add_todo", "list_todos", "complete_todo", "update_todo",
+     "add_reminder", "list_reminders", "update_reminder", "cancel_reminder"}
 )
 
 

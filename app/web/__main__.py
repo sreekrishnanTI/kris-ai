@@ -42,7 +42,8 @@ def main() -> None:
         return
 
     from app.main import create_agent
-    from app.personal import ReminderNotifier, show_desktop_popup
+    from app.personal import (ReminderNotifier, briefing_time_from_env, build_briefing,
+                              show_desktop_popup, show_reminder_popup)
     from app.web.server import KrisWebApp, create_server
 
     agent = create_agent()
@@ -50,9 +51,15 @@ def main() -> None:
 
     def on_due(reminder) -> None:
         app.push_notification(reminder)
-        show_desktop_popup("KRIS reminder", reminder.text)
+        show_reminder_popup(agent.personal_store, reminder)
 
-    notifier = ReminderNotifier(agent.personal_store, on_due=on_due)
+    def on_briefing() -> None:
+        text = build_briefing(agent.personal_store)
+        app.push_briefing(text)
+        show_desktop_popup("KRIS - your day", text)
+
+    notifier = ReminderNotifier(agent.personal_store, on_due=on_due, on_briefing=on_briefing,
+                                briefing_time=briefing_time_from_env())
     server = create_server(app, args.port)
     notifier.start()
     if not args.no_browser:

@@ -177,6 +177,8 @@ class Agent:
         self.orchestrator: Optional[Any] = orchestrator
         self._workspace_manager: Optional[Any] = workspace_manager
         self.personal_store: Optional[Any] = personal_store
+        # The user's message for the turn in progress; tools use it to check what the user actually said
+        self.current_input: str = ""
 
     def create_task(
         self,
@@ -705,6 +707,7 @@ class Agent:
                 return AgentResponse(success=False, error=validation_error)
 
             cleaned_input = user_input.strip()
+            self.current_input = cleaned_input
 
             # Automatic preference detection for durable information (staged transactionally)
             if self.persistent_memory is not None:

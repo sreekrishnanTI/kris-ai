@@ -191,6 +191,11 @@ def create_agent(settings: Optional[Settings] = None) -> Agent:
         workspace_manager=workspace_manager,
         personal_store=personal_store,
     )
+    # Reminder tools check the model's arguments against the user's own words
+    for name in ("add_reminder", "update_reminder"):
+        reminder_tool = tool_registry.get(name)
+        if reminder_tool is not None:
+            reminder_tool.user_message = lambda: agent.current_input
     # Uploads only make sense when the document tools that read them exist
     agent.uploads_dir = uploads_dir if documents_enabled else None
     return agent
@@ -198,13 +203,14 @@ def create_agent(settings: Optional[Settings] = None) -> Agent:
 
 def main() -> None:
     """Initialize subsystems and run the interactive CLI loop."""
-    from app.personal import ReminderNotifier
+    from app.personal import ReminderNotifier, briefing_time_from_env
 
     agent = create_agent()
     notifier = None
     try:
         cli = CLI(agent=agent, personal_store=agent.personal_store)
-        notifier = ReminderNotifier(agent.personal_store, on_due=cli.notify_reminder)
+        notifier = ReminderNotifier(agent.personal_store, on_due=cli.notify_reminder,
+                                    on_briefing=cli.notify_briefing, briefing_time=briefing_time_from_env())
         notifier.start()
         cli.run()
     finally:

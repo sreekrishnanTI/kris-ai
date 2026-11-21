@@ -55,6 +55,7 @@ _SECURITY_HEADERS = {
 
 _ROUTE_TODO_DONE = re.compile(r"^/api/todos/(\d{1,9})/done$")
 _ROUTE_REMINDER_CANCEL = re.compile(r"^/api/reminders/(\d{1,9})/cancel$")
+_ROUTE_REMINDER_SNOOZE = re.compile(r"^/api/reminders/(\d{1,9})/snooze$")
 
 
 class KrisWebApp:
@@ -75,11 +76,16 @@ class KrisWebApp:
     def push_notification(self, reminder: Any) -> None:
         from app.personal import format_due
 
+        self._push({"kind": "reminder", "id": reminder.id, "text": reminder.text,
+                    "due": format_due(reminder.due_at)})
+
+    def push_briefing(self, text: str) -> None:
+        self._push({"kind": "briefing", "text": text})
+
+    def _push(self, item: dict[str, Any]) -> None:
         with self._notify_lock:
             self._notify_seq += 1
-            self._notifications.append(
-                {"seq": self._notify_seq, "text": reminder.text, "due": format_due(reminder.due_at)}
-            )
+            self._notifications.append({"seq": self._notify_seq, **item})
 
     def notifications_after(self, seq: int) -> dict[str, Any]:
         with self._notify_lock:
@@ -146,14 +152,15 @@ class KrisWebApp:
 
     # ---- Today panel ----------------------------------------------------------
     def today(self) -> dict[str, Any]:
-        from app.personal import format_due
+        from app.personal import describe_repeat, format_due
 
         reminders = self.store.list_reminders()
         todos = self.store.list_todos()
         return {
             "date": dt.date.today().strftime("%A %d %B %Y"),
             "model": getattr(self.agent.provider, "model", ""),
-            "reminders": [{"id": r.id, "text": r.text, "when": format_due(r.due_at)} for r in reminders],
+            "reminders": [{"id": r.id, "text": r.text, "when": format_due(r.due_at),
+                           "repeat": describe_repeat(r.repeat, r.due_at)} for r in reminders],
             "todos": [{"id": t.id, "text": t.text, "due": format_due(t.due_at)} for t in todos],
         }
 
@@ -163,6 +170,18 @@ class KrisWebApp:
 
     def cancel_reminder(self, reminder_id: int) -> dict[str, Any]:
         return {"ok": self.store.cancel_reminder(reminder_id)}
+
+    def snooze_reminder(self, reminder_id: int) -> dict[str, Any]:
+        from app.personal import format_due
+        from app.personal.notifier import SNOOZE_MINUTES
+
+        snoozed = self.store.snooze_reminder(reminder_id, SNOOZE_MINUTES)
+        return {"ok": True, "when": format_due(snoozed.due_at)} if snoozed else {"ok": False}
+
+    def briefing(self) -> dict[str, Any]:
+        from app.personal import build_briefing
+
+        return {"text": build_briefing(self.store)}
 
     def render_page(self) -> bytes:
         return PAGE_PATH.read_text(encoding="utf-8").replace(TOKEN_PLACEHOLDER, self.token).encode("utf-8")
@@ -270,6 +289,8 @@ def make_handler(app: KrisWebApp, port: int) -> type[BaseHTTPRequestHandler]:
             try:
                 if url.path == "/api/today":
                     self._json(HTTPStatus.OK, app.today())
+                elif url.path == "/api/briefing":
+                    self._json(HTTPStatus.OK, app.briefing())
                 elif url.path == "/api/history":
                     self._json(HTTPStatus.OK, {"messages": app.history()})
                 elif url.path == "/api/notifications":
@@ -306,6 +327,8 @@ def make_handler(app: KrisWebApp, port: int) -> type[BaseHTTPRequestHandler]:
                     self._json(HTTPStatus.OK, app.complete_todo(int(match.group(1))))
                 elif match := _ROUTE_REMINDER_CANCEL.match(path):
                     self._json(HTTPStatus.OK, app.cancel_reminder(int(match.group(1))))
+                elif match := _ROUTE_REMINDER_SNOOZE.match(path):
+                    self._json(HTTPStatus.OK, app.snooze_reminder(int(match.group(1))))
                 else:
                     self._json(HTTPStatus.NOT_FOUND, {"error": "Not found."})
             except Exception as exc:

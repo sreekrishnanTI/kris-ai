@@ -1,8 +1,9 @@
 """Personal assistant features: notes, to-dos and reminders (all stored locally)."""
 
-from app.personal.notifier import ReminderNotifier, show_desktop_popup
+from app.personal.briefing import build_briefing
+from app.personal.notifier import ReminderNotifier, briefing_time_from_env, show_desktop_popup, show_reminder_popup
 from app.personal.store import Note, PersonalStore, Reminder, Todo
-from app.personal.timeparse import TimeParseError, parse_when
+from app.personal.timeparse import TimeParseError, describe_repeat, parse_repeat, parse_when
 from app.personal.documents import DocumentAccessError, DocumentLibrary, normalize_folder
 from app.personal.tools import (
     DOCUMENT_TOOL_NAMES,
@@ -13,6 +14,11 @@ from app.personal.tools import (
 )
 
 __all__ = [
+    "build_briefing",
+    "briefing_time_from_env",
+    "describe_repeat",
+    "parse_repeat",
+    "show_reminder_popup",
     "DOCUMENT_TOOL_NAMES",
     "DocumentAccessError",
     "DocumentLibrary",

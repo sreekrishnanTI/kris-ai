@@ -42,6 +42,10 @@ CREATE TABLE IF NOT EXISTS allowed_folders (
     path TEXT PRIMARY KEY,
     added_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 """
 
 
@@ -67,6 +71,7 @@ class Reminder:
     text: str
     due_at: str
     status: str
+    repeat: Optional[str] = None  # see timeparse.parse_repeat for the rule format
 
 
 def _now() -> str:
@@ -91,6 +96,9 @@ class PersonalStore:
         self._conn.row_factory = sqlite3.Row
         with self._lock, self._conn:
             self._conn.executescript(_SCHEMA)
+            columns = {r["name"] for r in self._conn.execute("PRAGMA table_info(reminders)")}
+            if "repeat" not in columns:  # databases created before v0.5
+                self._conn.execute("ALTER TABLE reminders ADD COLUMN repeat TEXT")
 
     def close(self) -> None:
         with self._lock:
@@ -112,6 +120,11 @@ class PersonalStore:
                 (f"%{_escape_like(query.strip())}%", limit),
             ).fetchall()
         return [Note(r["id"], r["text"], r["created_at"]) for r in rows]
+
+    def delete_note(self, note_id: int) -> bool:
+        with self._lock, self._conn:
+            cur = self._conn.execute("DELETE FROM notes WHERE id = ?", (note_id,))
+        return cur.rowcount == 1
 
     # ---- To-dos ----------------------------------------------------------
     def add_todo(self, text: str, due_at: Optional[dt.datetime] = None) -> Todo:
@@ -150,8 +163,27 @@ class PersonalStore:
             ).fetchone()
         return Todo(row["id"], row["text"], row["due_at"], bool(row["done"]), row["created_at"]) if row else None
 
+    def update_todo(self, todo_id: int, text: Optional[str] = None,
+                    due_at: Optional[dt.datetime] = None) -> Optional[Todo]:
+        """Change an open to-do's text and/or due time; None if there is no such open to-do."""
+        with self._lock, self._conn:
+            row = self._conn.execute(
+                "SELECT id, text, due_at, created_at FROM todos WHERE id = ? AND done = 0", (todo_id,)
+            ).fetchone()
+            if not row:
+                return None
+            new_text = _clean(text, MAX_ITEM_LENGTH, "To-do") if text is not None else row["text"]
+            new_due = due_at.replace(microsecond=0).isoformat() if due_at else row["due_at"]
+            self._conn.execute("UPDATE todos SET text = ?, due_at = ? WHERE id = ?", (new_text, new_due, todo_id))
+        return Todo(todo_id, new_text, new_due, False, row["created_at"])
+
+    def delete_todo(self, todo_id: int) -> bool:
+        with self._lock, self._conn:
+            cur = self._conn.execute("DELETE FROM todos WHERE id = ?", (todo_id,))
+        return cur.rowcount == 1
+
     # ---- Reminders -------------------------------------------------------
-    def add_reminder(self, text: str, due_at: dt.datetime) -> Reminder:
+    def add_reminder(self, text: str, due_at: dt.datetime, repeat: Optional[str] = None) -> Reminder:
         clean = _clean(text, MAX_ITEM_LENGTH, "Reminder")
         due = due_at.replace(microsecond=0).isoformat()
         window = dt.timedelta(minutes=5)
@@ -163,20 +195,45 @@ class PersonalStore:
                 (clean, (due_at - window).isoformat(), (due_at + window).isoformat()),
             ).fetchone()
             if existing:
-                return Reminder(existing["id"], clean, existing["due_at"], "pending")
+                return self._reminder_by_id(existing["id"])
             cur = self._conn.execute(
-                "INSERT INTO reminders(text, due_at, created_at) VALUES (?, ?, ?)", (clean, due, _now())
+                "INSERT INTO reminders(text, due_at, created_at, repeat) VALUES (?, ?, ?, ?)",
+                (clean, due, _now(), repeat),
             )
-        return Reminder(cur.lastrowid, clean, due, "pending")
+        return Reminder(cur.lastrowid, clean, due, "pending", repeat)
+
+    def _reminder_by_id(self, reminder_id: int) -> Optional[Reminder]:
+        row = self._conn.execute(
+            "SELECT id, text, due_at, status, repeat FROM reminders WHERE id = ?", (reminder_id,)
+        ).fetchone()
+        return Reminder(row["id"], row["text"], row["due_at"], row["status"], row["repeat"]) if row else None
+
+    def get_reminder(self, reminder_id: int) -> Optional[Reminder]:
+        with self._lock:
+            return self._reminder_by_id(reminder_id)
+
+    def update_reminder(self, reminder_id: int, text: Optional[str] = None,
+                        due_at: Optional[dt.datetime] = None) -> Optional[Reminder]:
+        """Change a pending reminder's text and/or next time; None if there is no such pending reminder."""
+        with self._lock, self._conn:
+            current = self._reminder_by_id(reminder_id)
+            if current is None or current.status != "pending":
+                return None
+            new_text = _clean(text, MAX_ITEM_LENGTH, "Reminder") if text is not None else current.text
+            new_due = due_at.replace(microsecond=0).isoformat() if due_at else current.due_at
+            self._conn.execute(
+                "UPDATE reminders SET text = ?, due_at = ? WHERE id = ?", (new_text, new_due, reminder_id)
+            )
+        return Reminder(reminder_id, new_text, new_due, "pending", current.repeat)
 
     def list_reminders(self, limit: int = 50) -> list[Reminder]:
         with self._lock:
             rows = self._conn.execute(
-                "SELECT id, text, due_at, status FROM reminders WHERE status = 'pending' "
+                "SELECT id, text, due_at, status, repeat FROM reminders WHERE status = 'pending' "
                 "ORDER BY due_at LIMIT ?",
                 (limit,),
             ).fetchall()
-        return [Reminder(r["id"], r["text"], r["due_at"], r["status"]) for r in rows]
+        return [Reminder(r["id"], r["text"], r["due_at"], r["status"], r["repeat"]) for r in rows]
 
     def cancel_reminder(self, reminder_id: int) -> bool:
         with self._lock, self._conn:
@@ -187,18 +244,45 @@ class PersonalStore:
         return cur.rowcount == 1
 
     def claim_due_reminders(self, now: Optional[dt.datetime] = None) -> list[Reminder]:
-        """Atomically mark due reminders as fired and return them (each fires once)."""
-        cutoff = (now or dt.datetime.now()).replace(microsecond=0).isoformat()
+        """Atomically deliver due reminders: one-off ones are marked fired, repeating ones move
+        to their next occurrence (occurrences missed while the PC was off fire once)."""
+        from app.personal.timeparse import next_occurrence
+
+        now = (now or dt.datetime.now()).replace(microsecond=0)
         with self._lock, self._conn:
             rows = self._conn.execute(
-                "SELECT id, text, due_at FROM reminders WHERE status = 'pending' AND due_at <= ? "
+                "SELECT id, text, due_at, repeat FROM reminders WHERE status = 'pending' AND due_at <= ? "
                 "ORDER BY due_at",
-                (cutoff,),
+                (now.isoformat(),),
             ).fetchall()
-            self._conn.executemany(
-                "UPDATE reminders SET status = 'fired' WHERE id = ?", [(r["id"],) for r in rows]
-            )
-        return [Reminder(r["id"], r["text"], r["due_at"], "fired") for r in rows]
+            for r in rows:
+                if r["repeat"]:
+                    upcoming = next_occurrence(r["repeat"], dt.datetime.fromisoformat(r["due_at"]), now)
+                    self._conn.execute(
+                        "UPDATE reminders SET due_at = ? WHERE id = ?", (upcoming.isoformat(), r["id"])
+                    )
+                else:
+                    self._conn.execute("UPDATE reminders SET status = 'fired' WHERE id = ?", (r["id"],))
+        return [Reminder(r["id"], r["text"], r["due_at"], "fired", r["repeat"]) for r in rows]
+
+    def snooze_reminder(self, reminder_id: int, minutes: int = 10,
+                        now: Optional[dt.datetime] = None) -> Optional[Reminder]:
+        """Remind again about a delivered reminder after `minutes` (as a new one-off reminder)."""
+        original = self.get_reminder(reminder_id)
+        if original is None or not 1 <= minutes <= 24 * 60:
+            return None
+        start = (now or dt.datetime.now()).replace(microsecond=0)
+        return self.add_reminder(original.text, start + dt.timedelta(minutes=minutes))
+
+    # ---- Small key/value settings (e.g. the date the last briefing was shown) ----
+    def get_meta(self, key: str) -> Optional[str]:
+        with self._lock:
+            row = self._conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+        return row["value"] if row else None
+
+    def set_meta(self, key: str, value: str) -> None:
+        with self._lock, self._conn:
+            self._conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", (key, value))
 
 
     # ---- Document folders (changed only by the human, never by a tool) -----

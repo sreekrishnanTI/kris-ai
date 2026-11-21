@@ -57,6 +57,10 @@
   .chip { border: 1px solid var(--border); background: var(--surface); color: var(--text); border-radius: 999px;
           padding: 6px 12px; font: inherit; font-size: 13px; cursor: pointer; }
   .chip:hover { border-color: var(--accent); }
+  .chip.snooze { display: block; margin-top: 8px; }
+  .chip:disabled { cursor: default; color: var(--muted); }
+  .briefing { text-align: left; white-space: pre-wrap; color: var(--text); background: var(--surface);
+              border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; margin: 14px 0 0; }
 
   .composer { padding: 0 20px 18px; }
   form { display: flex; gap: 10px; }
@@ -143,7 +147,8 @@
       <ul id="todos"></ul>
     </section>
     <p class="hint">
-      Try <code>remind me to stretch in 45 minutes</code> or <code>/remind Call mom @ tomorrow 6pm</code>.
+      Try <code>remind me to stretch in 45 minutes</code>, <code>remind me to take my medicine every day at 8am</code>
+      or <code>/remind Call mom @ tomorrow 6pm</code>.
       Attach a PDF, Word file or photo of a page with 📎 (or drag / paste it) and ask about it.
       To let Kris read a whole folder: <code>/allow D:\Documents</code>.
       Type <code>/help</code> for all commands. Everything stays on this PC.
@@ -226,6 +231,13 @@ function showEmpty() {
   });
   box.append(h, p, chips);
   log.appendChild(box);
+  api("/api/briefing").then((b) => {
+    if (!log.contains(box)) return;  // a message was sent meanwhile
+    const brief = document.createElement("p");
+    brief.className = "briefing";
+    brief.textContent = b.text;
+    box.insertBefore(brief, chips);
+  }).catch(() => {});
 }
 
 /* ---- Attachments: one file per message, uploaded first, then referenced by its stored name ---- */
@@ -346,7 +358,7 @@ async function refreshToday() {
     $("date").textContent = t.date;
     $("model").textContent = t.model;
     renderList($("reminders"), t.reminders, (r) => {
-      const { li, body } = itemRow(r.text, r.when);
+      const { li, body } = itemRow(r.text, r.repeat ? r.when + "  ·  ↻ " + r.repeat : r.when);
       const x = document.createElement("button");
       x.className = "x"; x.title = "Cancel reminder"; x.setAttribute("aria-label", "Cancel reminder"); x.textContent = "×";
       x.onclick = async () => { await api(`/api/reminders/${r.id}/cancel`, {}); refreshToday(); };
@@ -375,10 +387,27 @@ function toast(text) {
 }
 $("toast").onclick = () => { $("toast").style.display = "none"; document.title = "KRIS"; };
 
+function showReminder(it) {
+  toast(it.text);
+  const div = addMessage("assistant", "Reminder: " + it.text, "Kris · reminder");
+  const b = document.createElement("button");
+  b.type = "button"; b.className = "chip snooze"; b.textContent = "Snooze 10 min";
+  b.onclick = async () => {
+    b.disabled = true;
+    const r = await api(`/api/reminders/${it.id}/snooze`, {}).catch(() => ({ ok: false }));
+    b.textContent = r.ok ? "Snoozed until " + r.when : "Could not snooze";
+    refreshToday();
+  };
+  div.appendChild(b);
+}
+
 async function pollNotifications() {
   try {
     const n = await api("/api/notifications?after=" + (lastSeq ?? 0));
-    if (lastSeq !== null) n.items.forEach((it) => { toast(it.text); addMessage("assistant", "Reminder: " + it.text, "Kris · reminder"); });
+    if (lastSeq !== null) n.items.forEach((it) => {
+      if (it.kind === "briefing") addMessage("assistant", it.text, "Kris · your day");
+      else showReminder(it);
+    });
     if (n.items.length) refreshToday();
     lastSeq = n.latest;
   } catch (e) { /* retry next tick */ }

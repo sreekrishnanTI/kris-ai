@@ -84,16 +84,25 @@ class CLI:
         self._personal = personal_store
 
     def notify_reminder(self, reminder: Any) -> None:
-        """Deliver a due reminder in the terminal and as a desktop popup."""
-        from app.personal import format_due, show_desktop_popup
+        """Deliver a due reminder in the terminal and as a desktop popup (which offers a snooze)."""
+        from app.personal import format_due, show_reminder_popup
 
         header = "\033[1;33mREMINDER:\033[0m" if self._use_color else "REMINDER:"
-        self._output_fn(f"\n{header} {reminder.text}  (due {format_due(reminder.due_at)})\n")
-        show_desktop_popup("KRIS reminder", reminder.text)
+        self._output_fn(f"\n{header} [{reminder.id}] {reminder.text}  (due {format_due(reminder.due_at)})"
+                        f"  - /snooze {reminder.id} to be reminded again in 10 minutes\n")
+        show_reminder_popup(self._personal, reminder)
+
+    def notify_briefing(self) -> None:
+        """Show the daily briefing in the terminal and as a desktop popup."""
+        from app.personal import build_briefing, show_desktop_popup
+
+        text = build_briefing(self._personal)
+        self._output_fn("\n" + text + "\n")
+        show_desktop_popup("KRIS - your day", text)
 
     def _handle_personal_command(self, cmd: str, arg: str) -> bool:
         """Direct, model-free commands for notes, to-dos and reminders."""
-        from app.personal import TimeParseError, format_due, parse_when
+        from app.personal import TimeParseError, describe_repeat, format_due, parse_repeat, parse_when
 
         store = self._personal
         out = self._output_fn
@@ -108,7 +117,11 @@ class CLI:
             ] or ["  (none)"]
 
         def fmt_reminders(reminders: list[Any]) -> list[str]:
-            return [f"  [{r.id}] {format_due(r.due_at)} - {r.text}" for r in reminders] or ["  (none)"]
+            return [
+                f"  [{r.id}] {format_due(r.due_at)} - {r.text}"
+                + (f"  ({describe_repeat(r.repeat, r.due_at)})" if r.repeat else "")
+                for r in reminders
+            ] or ["  (none)"]
 
         try:
             if cmd == "/note":
@@ -117,6 +130,13 @@ class CLI:
                 else:
                     note = store.add_note(arg)
                     out(f"\nSaved note [{note.id}].\n")
+            elif cmd in {"/delnote", "/deltodo"}:
+                if not arg.isdigit():
+                    out(f"\nUsage: {cmd} <id>\n")
+                else:
+                    delete = store.delete_note if cmd == "/delnote" else store.delete_todo
+                    label = "note" if cmd == "/delnote" else "to-do"
+                    out(f"\nDeleted {label} [{arg}].\n" if delete(int(arg)) else f"\nNo {label} with id {arg}.\n")
             elif cmd == "/notes":
                 notes = store.search_notes(arg)
                 lines = [f"  [{n.id}] {n.text}" for n in notes] or ["  (none)"]
@@ -140,10 +160,25 @@ class CLI:
             elif cmd == "/remind":
                 text, sep, when = arg.partition("@")
                 if not sep or not text.strip() or not when.strip():
-                    out("\nUsage: /remind <text> @ <when>   e.g. /remind Call mom @ in 30 minutes\n")
+                    out("\nUsage: /remind <text> @ <when>   e.g. /remind Call mom @ in 30 minutes"
+                        "\n       /remind Take medicine @ every day 8am\n")
                 else:
-                    reminder = store.add_reminder(text, parse_when(when))
-                    out(f"\nReminder [{reminder.id}] set for {format_due(reminder.due_at)}.\n")
+                    repeat = parse_repeat(when)
+                    if repeat:
+                        reminder = store.add_reminder(text, repeat[1], repeat=repeat[0])
+                        out(f"\nReminder [{reminder.id}] set {describe_repeat(reminder.repeat, reminder.due_at)}"
+                            f", first {format_due(reminder.due_at)}.\n")
+                    else:
+                        reminder = store.add_reminder(text, parse_when(when))
+                        out(f"\nReminder [{reminder.id}] set for {format_due(reminder.due_at)}.\n")
+            elif cmd == "/snooze":
+                rid, _, minutes = arg.partition(" ")
+                if not rid.isdigit() or (minutes.strip() and not minutes.strip().isdigit()):
+                    out("\nUsage: /snooze <reminder id> [minutes]   (default 10 minutes)\n")
+                else:
+                    snoozed = store.snooze_reminder(int(rid), int(minutes.strip() or 10))
+                    out(f"\nI'll remind you again {format_due(snoozed.due_at)}.\n" if snoozed
+                        else f"\nNo reminder with id {rid} (or minutes not between 1 and 1440).\n")
             elif cmd == "/reminders":
                 out("\nUPCOMING REMINDERS:\n" + "\n".join(fmt_reminders(store.list_reminders())) + "\n")
             elif cmd == "/cancel":
@@ -180,16 +215,9 @@ class CLI:
                         lines = [f"  {short_path(d.path, roots)}  ({d.size_kb} KB)" for d in docs] or ["  (none)"]
                         out("\nDOCUMENTS" + (f" matching '{arg}'" if arg else "") + ":\n" + "\n".join(lines) + "\n")
             elif cmd == "/today":
-                import datetime as dt
+                from app.personal import build_briefing
 
-                end_of_today = dt.datetime.combine(dt.date.today(), dt.time.max).isoformat()
-                todays = [r for r in store.list_reminders() if r.due_at <= end_of_today]
-                todos = store.list_todos()
-                out(
-                    f"\nTODAY - {dt.date.today().strftime('%A %d %B %Y')}\n"
-                    "\nReminders today:\n" + "\n".join(fmt_reminders(todays)) +
-                    "\n\nOpen to-dos:\n" + "\n".join(fmt_todos(todos)) + "\n"
-                )
+                out("\n" + build_briefing(store) + "\n\nOpen to-dos:\n" + "\n".join(fmt_todos(store.list_todos())) + "\n")
             else:
                 return False
         except (TimeParseError, ValueError) as exc:
@@ -361,15 +389,20 @@ class CLI:
             "  e.g. 'remind me to drink water in 30 minutes', 'add buy milk to my todo list'",
             "",
             "DAILY LIFE (works without the AI model):",
-            "  /today                    - Today's reminders and open to-dos",
+            "  /today                    - Your day: today's reminders, overdue and open to-dos",
             "  /note <text>              - Save a note",
             "  /notes [keyword]          - List or search notes",
+            "  /delnote <id>             - Delete a note",
             "  /todo <text> [@ <when>]   - Add a to-do, optionally with a due time",
             "  /todos                    - List open to-dos",
             "  /done <id>                - Mark a to-do as done",
+            "  /deltodo <id>             - Delete a to-do",
             "  /remind <text> @ <when>   - Set a reminder (e.g. @ in 20 minutes, @ tomorrow 9am)",
+            "                              or a repeating one (@ every day 8am, @ every monday 9am,",
+            "                              @ every month on the 1st, @ every 2 hours)",
             "  /reminders                - List upcoming reminders",
-            "  /cancel <id>              - Cancel a reminder",
+            "  /snooze <id> [minutes]    - Remind again later (default 10 minutes)",
+            "  /cancel <id>              - Cancel a reminder (stops a repeating one)",
             "",
             "DOCUMENTS (read-only, only folders you allow):",
             "  /allow <folder>           - Let Kris read PDF, Word and text files in a folder",
@@ -440,8 +473,8 @@ class CLI:
             self._output_fn("\n" + self.format_help_display() + "\n")
             return True
 
-        if cmd in {"/note", "/notes", "/todo", "/todos", "/done", "/remind", "/reminders", "/cancel", "/today",
-                   "/allow", "/disallow", "/folders", "/docs"}:
+        if cmd in {"/note", "/notes", "/delnote", "/todo", "/todos", "/done", "/deltodo", "/remind", "/reminders",
+                   "/cancel", "/snooze", "/today", "/allow", "/disallow", "/folders", "/docs"}:
             return self._handle_personal_command(cmd, arg)
 
         elif cmd == "/status":
