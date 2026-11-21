@@ -638,8 +638,17 @@ class Agent:
             )
             messages.append(system_msg)
 
-        # 2. Append short-term conversation turns
-        messages.extend(self.memory.get_messages())
+        # 2. Append the newest short-term turns that fit: the provider refuses more than
+        # max_short_term_messages in total, and the system message above counts too
+        history = list(self.memory.get_messages())
+        room = max(1, self.settings.max_short_term_messages - len(messages))
+        if len(history) > room:
+            history = history[-room:]
+            # Start at a user message, so no reply or tool result is cut off from its question
+            first_user = next((i for i, m in enumerate(history) if m.role == MessageRole.USER), None)
+            if first_user:
+                history = history[first_user:]
+        messages.extend(history)
         return messages
 
     def _detect_and_store_preference(self, text: str) -> None:
