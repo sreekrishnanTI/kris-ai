@@ -60,7 +60,7 @@ def _local_day(iso: str) -> str:
 _SECURITY_HEADERS = {
     "Content-Security-Policy": (
         "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
-        "connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; "
+        "connect-src 'self'; img-src 'self' data:; media-src blob:; base-uri 'none'; form-action 'none'; "
         "frame-ancestors 'none'"
     ),
     "X-Frame-Options": "DENY",
@@ -78,11 +78,12 @@ class KrisWebApp:
     """Application logic behind the HTTP layer (kept separate so it is easy to test)."""
 
     def __init__(self, agent: Any, store: Any, token: Optional[str] = None,
-                 uploads_dir: Optional[Path] = None, speech: Any = None) -> None:
+                 uploads_dir: Optional[Path] = None, speech: Any = None, tts: Any = None) -> None:
         self.agent = agent
         self.store = store
         self.uploads_dir = uploads_dir
         self.speech = speech  # SpeechRecognizer, or None when voice input is not installed
+        self.tts = tts  # VoiceSynth, or None: the page then falls back to the browser's local voices
         self.token = token or secrets.token_urlsafe(32)
         self._agent_lock = threading.Lock()  # the Agent is not thread-safe; one turn at a time
         self._notify_lock = threading.Lock()
@@ -132,6 +133,10 @@ class KrisWebApp:
         if not text:
             return {"ok": False, "error": "I didn't catch that. Please try again."}
         return {"ok": True, "text": text}
+
+    def speak(self, text: str, voice: str) -> Optional[bytes]:
+        """WAV audio for one or two sentences in a natural local voice (None if not installed)."""
+        return self.tts.speak(text, voice) if self.tts is not None else None
 
     def chat(self, message: str, attachment: Optional[str] = None) -> dict[str, Any]:
         text = message.strip()
@@ -198,10 +203,16 @@ class KrisWebApp:
             "date": dt.date.today().strftime("%A %d %B %Y"),
             "model": getattr(self.agent.provider, "model", ""),
             "voice": self.speech is not None,
+            "voices": self._voice_choices(),
             "reminders": [{"id": r.id, "text": r.text, "when": format_due(r.due_at),
                            "repeat": describe_repeat(r.repeat, r.due_at)} for r in reminders],
             "todos": [{"id": t.id, "text": t.text, "due": format_due(t.due_at)} for t in todos],
         }
+
+    def _voice_choices(self) -> list[dict[str, str]]:
+        from app.personal.tts import VOICES
+
+        return [{"id": key, "label": label} for key, (label, _, _) in VOICES.items()] if self.tts else []
 
     def complete_todo(self, todo_id: int) -> dict[str, Any]:
         todo = self.store.complete_todo(todo_id)
@@ -314,6 +325,23 @@ def make_handler(app: KrisWebApp, port: int) -> type[BaseHTTPRequestHandler]:
                 logger.exception("Upload failed: %s", type(exc).__name__)
                 self._json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": "Upload failed."})
 
+        def _handle_speak(self, data: dict[str, Any]) -> None:
+            from app.personal.tts import TTSError
+
+            text, voice = data.get("text"), data.get("voice", "female")
+            if not isinstance(text, str) or not isinstance(voice, str):
+                self._json(HTTPStatus.BAD_REQUEST, {"error": "'text' and 'voice' must be strings."})
+                return
+            try:
+                audio = app.speak(text, voice)
+            except TTSError as exc:
+                self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+            if audio is None:
+                self._json(HTTPStatus.NOT_FOUND, {"error": "Natural voices are not installed."})
+                return
+            self._send(HTTPStatus.OK, audio, "audio/wav")
+
         def _handle_voice(self) -> None:
             from app.personal.speech import MAX_AUDIO_BYTES
 
@@ -388,6 +416,8 @@ def make_handler(app: KrisWebApp, port: int) -> type[BaseHTTPRequestHandler]:
                     self._json(HTTPStatus.OK, app.cancel_reminder(int(match.group(1))))
                 elif match := _ROUTE_REMINDER_SNOOZE.match(path):
                     self._json(HTTPStatus.OK, app.snooze_reminder(int(match.group(1))))
+                elif path == "/api/speak":
+                    self._handle_speak(data)
                 else:
                     self._json(HTTPStatus.NOT_FOUND, {"error": "Not found."})
             except Exception as exc:

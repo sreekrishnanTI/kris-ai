@@ -10,3 +10,4 @@ pypdf==7.1.1
 # Photos / scanned pages: decode, shrink and strip metadata before the local vision model reads them
 pillow==12.0.0
 faster-whisper==1.2.1
+kokoro-onnx==0.6.1

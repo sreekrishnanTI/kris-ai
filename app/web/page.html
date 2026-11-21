@@ -33,6 +33,8 @@
           display: grid; place-items: center; font-weight: 700; flex: none; }
   header h1 { font-size: 17px; margin: 0; letter-spacing: .5px; }
   header .date { color: var(--muted); font-size: 13px; }
+  header select.voice { flex: none; font: inherit; font-size: 12px; color: var(--text); background: var(--surface-2);
+                        border: 1px solid var(--border); border-radius: 999px; padding: 3px 8px; cursor: pointer; }
   header .model { margin-left: auto; font-size: 12px; color: var(--muted); background: var(--surface-2);
                   padding: 3px 10px; border-radius: 999px; white-space: nowrap; overflow: hidden;
                   text-overflow: ellipsis; max-width: 45vw; }
@@ -126,6 +128,7 @@
   <h1>KRIS</h1>
   <span class="date" id="date"></span>
   <span class="model" id="model" title="Models in use"></span>
+  <select class="voice" id="voiceSel" title="Kris's voice (used when you speak to Kris)" aria-label="Kris's voice"></select>
 </header>
 <main>
   <div class="chat">
@@ -338,17 +341,76 @@ async function send(spoken) {
 const micBtn = $("micBtn");
 let rec = null;  // { ctx, stream, node, chunks, timer } while recording
 
-function speak(text, retried) {
+/* ---- Kris's voice: natural voices made on this PC (Kokoro), else Windows' built-in voices ---- */
+const voiceSel = $("voiceSel");
+let naturalVoices = false, speechRun = 0, currentAudio = null;
+
+function setupVoices(list) {
+  if (voiceSel.options.length) return;
+  naturalVoices = list.length > 0;
+  const choices = naturalVoices ? list : [{ id: "female", label: "Female (basic)" }, { id: "male", label: "Male (basic)" }];
+  [...choices, { id: "off", label: "Voice off" }].forEach((v) => voiceSel.add(new Option("🔊 " + v.label, v.id)));
+  let saved = null;
+  try { saved = localStorage.getItem("kris.voice"); } catch (e) { /* storage blocked: use the default */ }
+  if (saved && [...voiceSel.options].some((o) => o.value === saved)) voiceSel.value = saved;
+}
+voiceSel.onchange = () => {
+  try { localStorage.setItem("kris.voice", voiceSel.value); } catch (e) { /* not remembered */ }
+  speak("Hi, I'm Kris. This is how I will sound.");
+};
+
+function stopSpeaking() {
+  speechRun++;
+  if (currentAudio) { currentAudio.pause(); currentAudio = null; }
+  if ("speechSynthesis" in window) speechSynthesis.cancel();
+}
+
+function speechChunks(text) {
+  const clean = text.replace(/[*_#`>|]+/g, " ").replace(/https?:\/\/\S+/g, "a link");
+  const parts = [];
+  clean.split(/(?<=[.!?])\s+|\n+/).map((s) => s.trim()).filter(Boolean).forEach((s) => {
+    const last = parts[parts.length - 1];
+    if (last && last.length + s.length < 160) parts[parts.length - 1] = last + " " + s;
+    else for (let i = 0; i < s.length; i += 380) parts.push(s.slice(i, i + 380));
+  });
+  return parts.slice(0, 15);  // very long answers: the first part is read; the rest is on screen
+}
+
+async function speak(text) {
+  stopSpeaking();
+  const run = speechRun, choice = voiceSel.value;
+  if (choice === "off") return;
+  if (!naturalVoices) return browserSpeak(text, choice);
+  const parts = speechChunks(text);
+  const fetchPart = (t) => fetch("/api/speak", {
+    method: "POST", headers: { "X-Kris-Token": TOKEN, "Content-Type": "application/json" },
+    body: JSON.stringify({ text: t, voice: choice }),
+  }).then((r) => (r.ok ? r.blob() : null)).catch(() => null);
+  let next = parts.length ? fetchPart(parts[0]) : null;
+  for (let i = 0; next; i++) {
+    const blob = await next;
+    if (run !== speechRun) return;
+    next = i + 1 < parts.length ? fetchPart(parts[i + 1]) : null;  // prepare the next sentence while this one plays
+    if (!blob) continue;
+    const url = URL.createObjectURL(blob);
+    currentAudio = new Audio(url);
+    await new Promise((done) => { currentAudio.onended = currentAudio.onerror = done; currentAudio.play().catch(done); });
+    URL.revokeObjectURL(url);
+    if (run !== speechRun) return;
+  }
+}
+
+function browserSpeak(text, choice, retried) {
   if (!("speechSynthesis" in window)) return;
   // Only voices installed on this PC; online voices would send the text to a cloud service
   const voices = speechSynthesis.getVoices().filter((v) => v.localService && v.lang.startsWith("en"));
   if (!voices.length) {  // the browser loads its voice list in the background
-    if (!retried) speechSynthesis.addEventListener("voiceschanged", () => speak(text, true), { once: true });
+    if (!retried) speechSynthesis.addEventListener("voiceschanged", () => browserSpeak(text, choice, true), { once: true });
     return;
   }
-  const u = new SpeechSynthesisUtterance(text.replace(/\*\*/g, "").slice(0, 1500));
-  u.voice = voices.find((v) => v.lang === "en-IN") || voices[0];
-  speechSynthesis.cancel();
+  const female = /zira|female|hazel|heera|susan/i, male = /david|mark|male|george|ravi/i;
+  const u = new SpeechSynthesisUtterance(text.replace(/[*_#`]+/g, "").slice(0, 1500));
+  u.voice = voices.find((v) => (choice === "male" ? male : female).test(v.name)) || voices[0];
   speechSynthesis.speak(u);
 }
 
@@ -383,7 +445,7 @@ function encodeWav(chunks, rate) {
 }
 
 async function startRecording() {
-  speechSynthesis.cancel();
+  stopSpeaking();
   let stream;
   try {
     stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
@@ -434,7 +496,7 @@ async function stopRecording() {
 }
 
 micBtn.onclick = () => (rec ? stopRecording() : startRecording());
-document.addEventListener("keydown", (e) => { if (e.key === "Escape") speechSynthesis.cancel(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") stopSpeaking(); });
 
 function renderList(ul, items, build, emptyText) {
   ul.innerHTML = "";
@@ -469,6 +531,7 @@ async function refreshToday() {
     $("date").textContent = t.date;
     $("model").textContent = t.model;
     micBtn.hidden = !t.voice;
+    setupVoices(t.voices || []);
     renderList($("reminders"), t.reminders, (r) => {
       const { li, body } = itemRow(r.text, r.repeat ? r.when + "  ·  ↻ " + r.repeat : r.when);
       const x = document.createElement("button");

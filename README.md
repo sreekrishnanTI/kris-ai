@@ -326,7 +326,12 @@ Click 🎤 in the web app, speak, and click it again (or stop after 60 seconds).
 into text with a local Whisper model, sends it, and reads the answer aloud. Press Esc to stop it talking.
 - Speech recognition runs on this PC (about 2 seconds per sentence on the CPU). The recording is kept
   in memory only and is never saved or sent anywhere.
-- Answers are read with Windows' built-in voices; online voices are never used.
+- Answers are read in a natural voice made on this PC by the Kokoro model. Pick it in the 🔊 menu at the
+  top: Female (US), Male (US), Female (British), Male (British) or Voice off; your choice is remembered.
+  Kris speaks sentence by sentence and starts about 2 seconds after the answer appears.
+  Without the Kokoro model, Windows' built-in voices are used (female/male). Online voices are never used.
+- Natural voices setup (once): `pip install kokoro-onnx==0.6.1` and put `kokoro-v1.0.fp16.onnx` and
+  `voices-v1.0.bin` (from the kokoro-onnx GitHub release "model-files-v1.0", about 200 MB) in `data/models/kokoro`.
 - Setup (once): `pip install faster-whisper==1.2.1` and download the model into `data/models/whisper-small`
   (`Systran/faster-whisper-small` from Hugging Face, about 460 MB). Without the model the 🎤 button is hidden.
 - Optional `.env` settings: `KRIS_VOICE_LANGUAGE=en` (default; `auto` detects the language, about

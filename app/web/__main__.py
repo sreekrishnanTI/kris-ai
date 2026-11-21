@@ -49,10 +49,11 @@ def main() -> None:
     agent = create_agent()
     from app.core.config import PROJECT_ROOT
     from app.personal.speech import SpeechRecognizer
+    from app.personal.tts import VoiceSynth
 
     data_dir = agent.uploads_dir.parent if agent.uploads_dir else PROJECT_ROOT / "data"
     app = KrisWebApp(agent=agent, store=agent.personal_store, uploads_dir=agent.uploads_dir,
-                     speech=SpeechRecognizer.from_env(data_dir))
+                     speech=SpeechRecognizer.from_env(data_dir), tts=VoiceSynth.from_env(data_dir))
 
     def on_due(reminder) -> None:
         app.push_notification(reminder)
