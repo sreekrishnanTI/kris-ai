@@ -27,7 +27,7 @@ from collections import deque
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 from http.cookies import SimpleCookie
 from urllib.parse import parse_qs, unquote, urlsplit
 
@@ -145,7 +145,9 @@ class KrisWebApp:
         """WAV audio for one or two sentences in a natural local voice (None if not installed)."""
         return self.tts.speak(text, voice) if self.tts is not None else None
 
-    def chat(self, message: str, attachment: Optional[str] = None) -> dict[str, Any]:
+    def chat(self, message: str, attachment: Optional[str] = None,
+             on_token: Optional[Callable[[str], None]] = None) -> dict[str, Any]:
+        """One chat turn. With on_token, the reply's text is also passed on piece by piece as it is written."""
         text = message.strip()
         if attachment:
             try:
@@ -164,7 +166,15 @@ class KrisWebApp:
             return {"ok": True, "reply": self._run_command(text), "model": "command"}
 
         with self._agent_lock:
-            response = self.agent.process(text)
+            # Set inside the lock: another device's turn must never receive this reply's words
+            streams = hasattr(self.agent.provider, "on_token")
+            if streams:
+                self.agent.provider.on_token = on_token
+            try:
+                response = self.agent.process(text)
+            finally:
+                if streams:
+                    self.agent.provider.on_token = None
             model = getattr(self.agent.provider, "last_model", None) or getattr(self.agent.provider, "model", "")
         if response.success:
             return {"ok": True, "reply": response.content, "model": model}
@@ -295,6 +305,34 @@ def make_handler(app: KrisWebApp, port: int, phone: Any = None) -> type[BaseHTTP
                 self.send_header(key, value)
             self.end_headers()
             self.wfile.write(body)
+
+        def _stream_chat(self, message: str, attachment: Optional[str]) -> None:
+            """Reply as lines of JSON: {"delta": text} while it is written, then the full result with "done"."""
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            for key, value in _SECURITY_HEADERS.items():
+                self.send_header(key, value)
+            self.end_headers()
+            self.close_connection = True  # the body ends when the connection closes
+            alive = True
+
+            def emit(item: dict[str, Any]) -> None:
+                nonlocal alive
+                if not alive:
+                    return
+                try:
+                    self.wfile.write(json.dumps(item).encode("utf-8") + b"\n")
+                    self.wfile.flush()
+                except OSError:
+                    alive = False  # the page went away; the turn still finishes and is saved
+
+            try:
+                result = app.chat(message, attachment, on_token=lambda piece: emit({"delta": piece}))
+            except Exception as exc:
+                logger.exception("Streaming chat failed: %s", type(exc).__name__)
+                result = {"ok": False, "error": "Internal error."}
+            emit({"done": True, **result})
 
         def _session_token(self) -> Optional[str]:
             cookie = SimpleCookie()
@@ -512,7 +550,7 @@ def make_handler(app: KrisWebApp, port: int, phone: Any = None) -> type[BaseHTTP
             if data is None:
                 return
             try:
-                if path == "/api/chat":
+                if path in {"/api/chat", "/api/chat/stream"}:
                     message = data.get("message")
                     if not isinstance(message, str):
                         self._json(HTTPStatus.BAD_REQUEST, {"error": "'message' must be a string."})
@@ -521,7 +559,10 @@ def make_handler(app: KrisWebApp, port: int, phone: Any = None) -> type[BaseHTTP
                     if attachment is not None and not isinstance(attachment, str):
                         self._json(HTTPStatus.BAD_REQUEST, {"error": "'attachment' must be a string."})
                         return
-                    self._json(HTTPStatus.OK, app.chat(message, attachment))
+                    if path == "/api/chat/stream":
+                        self._stream_chat(message, attachment)
+                    else:
+                        self._json(HTTPStatus.OK, app.chat(message, attachment))
                 elif match := _ROUTE_TODO_DONE.match(path):
                     self._json(HTTPStatus.OK, app.complete_todo(int(match.group(1))))
                 elif match := _ROUTE_REMINDER_CANCEL.match(path):

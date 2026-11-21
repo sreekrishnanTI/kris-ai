@@ -12,7 +12,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from app.core.config import Settings, get_settings
 from app.core.logging import get_logger
@@ -75,6 +75,8 @@ class OllamaProvider(AIProvider):
         configured_url = os.getenv("OLLAMA_BASE_URL") or base_url
         self.base_url: str = configured_url.rstrip("/")
         self.timeout: float = max(1.0, float(timeout))
+        # Set by the web app for one turn: receives the reply text piece by piece as it is written
+        self.on_token: Optional[Callable[[str], None]] = None
 
     def __repr__(self) -> str:
         return (
@@ -141,6 +143,8 @@ class OllamaProvider(AIProvider):
         }
         if ollama_tools:
             payload["tools"] = ollama_tools
+        # Plain replies are streamed so the user sees words at once; tool decisions are not
+        payload["stream"] = self.on_token is not None and not ollama_tools
 
         request_body = json.dumps(payload).encode("utf-8")
         endpoint_url = f"{self.base_url}/api/chat"
@@ -160,8 +164,11 @@ class OllamaProvider(AIProvider):
 
             try:
                 with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                    resp_bytes = resp.read()
-                    raw_json = json.loads(resp_bytes.decode("utf-8"))
+                    if payload["stream"]:
+                        raw_json = self._read_stream(resp)
+                    else:
+                        resp_bytes = resp.read()
+                        raw_json = json.loads(resp_bytes.decode("utf-8"))
                     break
             except urllib.error.HTTPError as http_err:
                 try:
@@ -275,6 +282,32 @@ class OllamaProvider(AIProvider):
                 ) from exc
 
         return self._parse_ollama_response(raw_json)
+
+    def _read_stream(self, resp: Any) -> dict[str, Any]:
+        """Read Ollama's line-by-line stream, passing each text piece on; returns the joined reply.
+
+        The timeout applies to each piece, so a long answer is never cut off while it is being written.
+        """
+        pieces: list[str] = []
+        last: dict[str, Any] = {}
+        for line in resp:
+            if not line.strip():
+                continue
+            last = json.loads(line.decode("utf-8"))
+            if last.get("error"):
+                return last
+            piece = (last.get("message") or {}).get("content") or ""
+            if piece:
+                pieces.append(piece)
+                try:
+                    self.on_token(piece)
+                except Exception:
+                    pass  # the page went away; finish the reply so it is still saved
+            if last.get("done"):
+                break
+        message = dict(last.get("message") or {"role": "assistant"})
+        message["content"] = "".join(pieces)
+        return {**last, "message": message}
 
     def _parse_ollama_response(self, raw_json: dict[str, Any]) -> ProviderResponse:
         """Parse Ollama response payload into structured ProviderResponse."""

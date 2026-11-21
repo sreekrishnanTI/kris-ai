@@ -49,6 +49,7 @@ class DualModelProvider(AIProvider):
         self.chat_provider = chat_provider
         self.timeout = getattr(chat_provider, "timeout", None)
         self.last_model: Optional[str] = None
+        self.on_token = None  # set by the web app; only the chat model's reply is streamed
 
     def generate_response(
         self,
@@ -65,6 +66,8 @@ class DualModelProvider(AIProvider):
                 return response
 
         self.last_model = self.chat_provider.model
+        if hasattr(self.chat_provider, "on_token"):
+            self.chat_provider.on_token = self.on_token
         return self.chat_provider.generate_response(_with_chat_notice(messages), tools=None)
 
     def check_status(self) -> dict[str, Any]:
