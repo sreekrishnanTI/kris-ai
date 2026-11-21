@@ -320,6 +320,22 @@ Everything is stored locally in `data/kris_personal.db`.
 `ollama show <model>`; look for `tools` under Capabilities). `qwen3.5:2b-q4_K_M` works and fits a 4 GB GPU.
 `dolphin-llama3:8b` has no tool support: it can chat, but it cannot save anything, so use the slash commands with it.
 
+### 5e. Use Kris from your phone (home Wi-Fi, off by default)
+
+1. On the PC, double-click **`Set Kris phone password.bat`** and choose a password (at least 8 characters).
+   It is typed in that window only, never in the chat, and stored as a salted scrypt hash in `data/phone.json`.
+2. In Kris on the PC, type **`/phone on`**. Kris shows the address to open, e.g. `https://192.168.1.5:9124`.
+3. On your phone (same Wi-Fi), open that address. The first time, the phone warns about the certificate:
+   it was made by your PC (`data/tls`), so continue. Log in with your password; you stay logged in for 30 days.
+   Tip: "Add to Home screen" in the browser menu makes Kris open like an app.
+4. If the page does not load, Windows Firewall is blocking it: allow Kris (Python) for **Private** networks only.
+
+Security: the phone entrance is a separate HTTPS port that accepts only home-network addresses, needs the
+password (5 wrong tries lock that device out for 15 minutes; many tries from anywhere lock all logins), and
+checks every request against your session and Kris's token. The PC page on 127.0.0.1:9123 is unchanged.
+`/phone off` switches it off and signs every phone out; changing the password also signs every phone out.
+Do not switch it on while the PC is on public Wi-Fi. Use from outside your home is not supported.
+
 ### 5d. Voice (fully offline)
 
 Click 🎤 in the web app, speak, and click it again (or stop after 60 seconds). Kris turns your speech

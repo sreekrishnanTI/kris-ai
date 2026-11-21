@@ -19,6 +19,8 @@ import hmac
 import json
 import re
 import secrets
+import socket
+import ssl
 import sys
 import threading
 from collections import deque
@@ -26,6 +28,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Optional
+from http.cookies import SimpleCookie
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from app.core.logging import get_logger
@@ -37,6 +40,9 @@ logger = get_logger("web")
 MAX_BODY_BYTES = 16 * 1024
 PAGE_PATH = Path(__file__).with_name("page.html")
 TOKEN_PLACEHOLDER = "__KRIS_TOKEN__"
+PHONE_PLACEHOLDER = "__KRIS_PHONE__"
+LOGIN_PATH = Path(__file__).with_name("login.html")
+SESSION_COOKIE = "kris_session"
 # Appended to the user's message so the model knows which uploaded file to read
 ATTACHMENT_HINT = "\n\n[Attached file: {path} - read it with read_document]"
 _ATTACHMENT_HINT_RE = re.compile(r"\n\n\[Attached file: (.+?) - read it with read_document\]$")
@@ -84,6 +90,7 @@ class KrisWebApp:
         self.uploads_dir = uploads_dir
         self.speech = speech  # SpeechRecognizer, or None when voice input is not installed
         self.tts = tts  # VoiceSynth, or None: the page then falls back to the browser's local voices
+        self.phone_access: Any = None  # PhoneAccess when running as the web app (switch for /phone)
         self.token = token or secrets.token_urlsafe(32)
         self._agent_lock = threading.Lock()  # the Agent is not thread-safe; one turn at a time
         self._notify_lock = threading.Lock()
@@ -149,6 +156,10 @@ class KrisWebApp:
         if not text:
             return {"ok": False, "error": "Message is empty."}
 
+        if text.split(maxsplit=1)[0].lower() == "/phone":
+            reply = (self.phone_access.command(text[len("/phone"):]) if self.phone_access is not None
+                     else "Phone access is only available in the Kris web app.")
+            return {"ok": True, "reply": reply, "model": "command"}
         if text.startswith("/") or text.lower() == "help":
             return {"ok": True, "reply": self._run_command(text), "model": "command"}
 
@@ -233,30 +244,105 @@ class KrisWebApp:
 
         return {"text": build_briefing(self.store)}
 
-    def render_page(self) -> bytes:
-        return PAGE_PATH.read_text(encoding="utf-8").replace(TOKEN_PLACEHOLDER, self.token).encode("utf-8")
+    def render_page(self, phone: bool = False) -> bytes:
+        page = PAGE_PATH.read_text(encoding="utf-8").replace(TOKEN_PLACEHOLDER, self.token)
+        return page.replace(PHONE_PLACEHOLDER, "1" if phone else "0").encode("utf-8")
 
 
-def make_handler(app: KrisWebApp, port: int) -> type[BaseHTTPRequestHandler]:
+def _phone_host_ok(host_header: str, port: int) -> bool:
+    """Phone entrance: Host must be a private IP or this PC's name (blocks DNS rebinding)."""
+    host, sep, host_port = host_header.rpartition(":")
+    if not sep or host_port != str(port):
+        return False
+    host = host.strip("[]").lower()
+    name = socket.gethostname().lower()
+    if host in {name, f"{name}.local"}:
+        return True
+    from app.web.phone import is_private_client
+
+    return is_private_client(host)
+
+
+def make_handler(app: KrisWebApp, port: int, phone: Any = None) -> type[BaseHTTPRequestHandler]:
+    """phone=None: the PC entrance (loopback only). With a PhoneAuth: the HTTPS phone entrance,
+    which additionally requires a home-network client address and a logged-in session."""
+    from app.web.phone import SESSION_DAYS, is_private_client
+
     allowed_hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
     allowed_origins = {f"http://{h}" for h in allowed_hosts}
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "KRIS"
         sys_version = ""
+        timeout = 60 if phone is not None else None  # drop idle network connections
+
+        def setup(self) -> None:
+            if phone is not None and hasattr(self.request, "do_handshake"):
+                self.request.settimeout(15)
+                self.request.do_handshake()  # TLS handshake here, not in the accepting thread
+            super().setup()
 
         def log_message(self, fmt: str, *args: Any) -> None:  # route access logs to KRIS logger
             logger.debug("web %s", fmt % args)
 
         # ---- helpers ----------------------------------------------------------
-        def _send(self, status: int, body: bytes, content_type: str) -> None:
+        def _send(self, status: int, body: bytes, content_type: str,
+                  extra_headers: Optional[dict[str, str]] = None) -> None:
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
-            for key, value in _SECURITY_HEADERS.items():
+            for key, value in {**_SECURITY_HEADERS, **(extra_headers or {})}.items():
                 self.send_header(key, value)
             self.end_headers()
             self.wfile.write(body)
+
+        def _session_token(self) -> Optional[str]:
+            cookie = SimpleCookie()
+            try:
+                cookie.load(self.headers.get("Cookie", ""))
+            except Exception:
+                return None
+            morsel = cookie.get(SESSION_COOKIE)
+            return morsel.value if morsel else None
+
+        def _phone_basic_ok(self) -> bool:
+            """Private client address, own Host and same-origin; no login needed (used by /login)."""
+            if not is_private_client(self.client_address[0]):
+                self._json(HTTPStatus.FORBIDDEN, {"error": "Only devices on your home network may connect."})
+                return False
+            host = self.headers.get("Host", "")
+            if not _phone_host_ok(host, port):
+                self._json(HTTPStatus.FORBIDDEN, {"error": "Forbidden host."})
+                return False
+            origin = self.headers.get("Origin")
+            if origin is not None and origin != f"https://{host}":
+                self._json(HTTPStatus.FORBIDDEN, {"error": "Forbidden origin."})
+                return False
+            return True
+
+        def _handle_login(self) -> None:
+            data = self._read_json()
+            if data is None:
+                return
+            password = data.get("password")
+            if not isinstance(password, str) or not password or len(password) > 200:
+                self._json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Enter your password."})
+                return
+            if not phone.enabled:
+                self._json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "Phone access is switched off on the PC."})
+                return
+            token, reason = phone.login(self.client_address[0], password)
+            if token is None:
+                self._json(HTTPStatus.UNAUTHORIZED, {"ok": False, "error": reason})
+                return
+            cookie = (f"{SESSION_COOKIE}={token}; Path=/; Max-Age={SESSION_DAYS * 86400}; "
+                      "Secure; HttpOnly; SameSite=Strict")
+            self._send(HTTPStatus.OK, b'{"ok": true}', "application/json; charset=utf-8", {"Set-Cookie": cookie})
+
+        def _handle_logout(self) -> None:
+            phone.logout(self._session_token())
+            expired = f"{SESSION_COOKIE}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Strict"
+            self._send(HTTPStatus.OK, b'{"ok": true}', "application/json; charset=utf-8", {"Set-Cookie": expired})
 
         def _json(self, status: int, payload: Any) -> None:
             self._send(status, json.dumps(payload).encode("utf-8"), "application/json; charset=utf-8")
@@ -264,11 +350,29 @@ def make_handler(app: KrisWebApp, port: int) -> type[BaseHTTPRequestHandler]:
         def _host_ok(self) -> bool:
             return self.headers.get("Host", "") in allowed_hosts
 
+        def _phone_guard(self) -> bool:
+            if not self._phone_basic_ok():
+                return False
+            if not phone.enabled or not phone.session_ok(self._session_token()):
+                if self.command == "GET" and urlsplit(self.path).path == "/":
+                    self._send(HTTPStatus.SEE_OTHER, b"", "text/plain", {"Location": "/login"})
+                else:
+                    self._json(HTTPStatus.UNAUTHORIZED, {"error": "Please log in."})
+                return False
+            return True
+
         def _token_ok(self) -> bool:
             supplied = self.headers.get("X-Kris-Token", "")
             return hmac.compare_digest(supplied.encode(), app.token.encode())
 
         def _guard(self, require_token: bool) -> bool:
+            if phone is not None:
+                if not self._phone_guard():
+                    return False
+                if require_token and not self._token_ok():
+                    self._json(HTTPStatus.UNAUTHORIZED, {"error": "Missing or invalid token."})
+                    return False
+                return True
             if not self._host_ok():
                 self._json(HTTPStatus.FORBIDDEN, {"error": "Forbidden host."})
                 return False
@@ -357,13 +461,17 @@ def make_handler(app: KrisWebApp, port: int) -> type[BaseHTTPRequestHandler]:
         # ---- routes -------------------------------------------------------------
         def do_GET(self) -> None:  # noqa: N802 (stdlib naming)
             url = urlsplit(self.path)
+            if phone is not None and url.path == "/login":
+                if self._phone_basic_ok():
+                    self._send(HTTPStatus.OK, LOGIN_PATH.read_bytes(), "text/html; charset=utf-8")
+                return
             if url.path == "/healthz":
                 if self._guard(require_token=False):
                     self._json(HTTPStatus.OK, {"app": "kris"})
                 return
             if url.path == "/":
                 if self._guard(require_token=False):
-                    self._send(HTTPStatus.OK, app.render_page(), "text/html; charset=utf-8")
+                    self._send(HTTPStatus.OK, app.render_page(phone=phone is not None), "text/html; charset=utf-8")
                 return
             if not url.path.startswith("/api/"):
                 self._json(HTTPStatus.NOT_FOUND, {"error": "Not found."})
@@ -388,6 +496,10 @@ def make_handler(app: KrisWebApp, port: int) -> type[BaseHTTPRequestHandler]:
 
         def do_POST(self) -> None:  # noqa: N802
             path = urlsplit(self.path).path
+            if phone is not None and path in {"/login", "/logout"}:
+                if self._phone_basic_ok():
+                    self._handle_login() if path == "/login" else self._handle_logout()
+                return
             if not self._guard(require_token=True):
                 return
             if path == "/api/upload":
@@ -438,5 +550,25 @@ def create_server(app: KrisWebApp, port: int) -> ThreadingHTTPServer:
     if port == 0:  # tests: rebuild handler with the real assigned port
         actual = server.server_address[1]
         server.RequestHandlerClass = make_handler(app, actual)
+    server.daemon_threads = True
+    return server
+
+
+class _PhoneServer(_LoopbackServer):
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        # Failed TLS handshakes (e.g. a phone that has not accepted the certificate yet) are normal
+        logger.debug("Phone connection from %s dropped", client_address[0])
+
+
+def create_phone_server(app: KrisWebApp, port: int, phone: Any, cert: Path, key: Path,
+                        host: str = "0.0.0.0") -> ThreadingHTTPServer:
+    """The HTTPS phone entrance (home network only, login required). Not started here."""
+    server = _PhoneServer((host, port), make_handler(app, port, phone))
+    if port == 0:
+        server.RequestHandlerClass = make_handler(app, server.server_address[1], phone)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.load_cert_chain(str(cert), str(key))
+    server.socket = context.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
     server.daemon_threads = True
     return server

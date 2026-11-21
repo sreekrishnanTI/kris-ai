@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#4f6bed">
+<title>KRIS · Log in</title>
+<style>
+  :root { --bg: #f5f6f8; --surface: #fff; --border: #dde1e8; --text: #1b1f27; --muted: #667085;
+          --accent: #4f6bed; --accent-text: #fff; --danger: #c2413b; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #0f1115; --surface: #171a21; --border: #2a2f3a; --text: #e6e8ee; --muted: #8b93a7;
+            --accent: #7088ff; --accent-text: #0b0d12; --danger: #f0716b; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 16px;
+         background: var(--bg); color: var(--text); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { width: 100%; max-width: 360px; background: var(--surface); border: 1px solid var(--border);
+         border-radius: 16px; padding: 28px 22px; text-align: center; }
+  .logo { width: 48px; height: 48px; border-radius: 50%; background: var(--accent); color: var(--accent-text);
+          display: grid; place-items: center; font-weight: 700; font-size: 22px; margin: 0 auto 10px; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  p { color: var(--muted); font-size: 14px; margin: 0 0 18px; }
+  input { width: 100%; font: inherit; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--border);
+          background: var(--bg); color: var(--text); }
+  input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+  button { width: 100%; margin-top: 12px; padding: 12px; font: inherit; font-weight: 600; border: 0;
+           border-radius: 12px; background: var(--accent); color: var(--accent-text); cursor: pointer; }
+  button:disabled { opacity: .6; }
+  #err { color: var(--danger); font-size: 14px; min-height: 21px; margin-top: 10px; }
+</style>
+</head>
+<body>
+<main>
+  <div class="logo">K</div>
+  <h1>KRIS</h1>
+  <p>Enter your Kris phone password.</p>
+  <input id="pw" type="password" autocomplete="current-password" placeholder="Password" autofocus>
+  <button id="go" type="button">Log in</button>
+  <div id="err" role="alert"></div>
+</main>
+<script>
+"use strict";
+const pw = document.getElementById("pw"), go = document.getElementById("go"), err = document.getElementById("err");
+async function login() {
+  if (!pw.value) return;
+  go.disabled = true; err.textContent = "";
+  try {
+    const res = await fetch("/login", { method: "POST", headers: { "Content-Type": "application/json" },
+                                        body: JSON.stringify({ password: pw.value }) });
+    const r = await res.json().catch(() => ({}));
+    if (r.ok) { location.replace("/"); return; }
+    err.textContent = r.error || "Could not log in.";
+    pw.select();
+  } catch (e) {
+    err.textContent = "Could not reach Kris. Is the PC on?";
+  } finally {
+    go.disabled = false;
+  }
+}
+go.onclick = login;
+pw.addEventListener("keydown", (e) => { if (e.key === "Enter") login(); });
+</script>
+</body>
+</html>

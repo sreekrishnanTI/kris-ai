@@ -33,6 +33,9 @@
           display: grid; place-items: center; font-weight: 700; flex: none; }
   header h1 { font-size: 17px; margin: 0; letter-spacing: .5px; }
   header .date { color: var(--muted); font-size: 13px; }
+  header button.logout { flex: none; font: inherit; font-size: 12px; color: var(--muted); background: none;
+                         border: 1px solid var(--border); border-radius: 999px; padding: 3px 10px; cursor: pointer; }
+  header button.logout[hidden] { display: none; }
   header select.voice { flex: none; font: inherit; font-size: 12px; color: var(--text); background: var(--surface-2);
                         border: 1px solid var(--border); border-radius: 999px; padding: 3px 8px; cursor: pointer; }
   header .model { margin-left: auto; font-size: 12px; color: var(--muted); background: var(--surface-2);
@@ -129,6 +132,7 @@
   <span class="date" id="date"></span>
   <span class="model" id="model" title="Models in use"></span>
   <select class="voice" id="voiceSel" title="Kris's voice (used when you speak to Kris)" aria-label="Kris's voice"></select>
+  <button class="logout" id="logoutBtn" type="button" title="Log out of Kris on this phone" hidden>Log out</button>
 </header>
 <main>
   <div class="chat">
@@ -169,6 +173,7 @@
 <script>
 "use strict";
 const TOKEN = "__KRIS_TOKEN__";
+const PHONE = "__KRIS_PHONE__" === "1";  // opened through the phone entrance (login required)
 const $ = (id) => document.getElementById(id);
 const log = $("log"), input = $("input"), sendBtn = $("send");
 let busy = false, lastSeq = null;
@@ -181,6 +186,7 @@ async function api(path, body) {
     opts.body = JSON.stringify(body);
   }
   const res = await fetch(path, opts);
+  if (res.status === 401 && PHONE) { location.replace("/login"); throw new Error("Please log in."); }
   if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || res.statusText);
   return res.json();
 }
@@ -497,6 +503,14 @@ async function stopRecording() {
 
 micBtn.onclick = () => (rec ? stopRecording() : startRecording());
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") stopSpeaking(); });
+
+if (PHONE) {
+  $("logoutBtn").hidden = false;
+  $("logoutBtn").onclick = async () => {
+    await fetch("/logout", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }).catch(() => {});
+    location.replace("/login");
+  };
+}
 
 function renderList(ul, items, build, emptyText) {
   ul.innerHTML = "";

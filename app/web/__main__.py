@@ -64,6 +64,17 @@ def main() -> None:
         app.push_briefing(text)
         show_desktop_popup("KRIS - your day", text)
 
+    from app.web.phone import PhoneAccess, PhoneAuth
+
+    phone = PhoneAccess(app, PhoneAuth(data_dir / "phone.json"), data_dir / "tls",
+                        int(os.getenv("KRIS_PHONE_PORT", "9124")))
+    app.phone_access = phone
+    if phone.auth.enabled:  # it was switched on before Kris last stopped
+        try:
+            phone.start()
+        except OSError:
+            pass  # e.g. port in use; /phone shows the state and can retry
+
     notifier = ReminderNotifier(agent.personal_store, on_due=on_due, on_briefing=on_briefing,
                                 briefing_time=briefing_time_from_env())
     server = create_server(app, args.port)
@@ -76,6 +87,7 @@ def main() -> None:
         pass
     finally:
         notifier.stop()
+        phone.stop()
         server.server_close()
         agent.close()
 
