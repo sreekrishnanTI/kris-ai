@@ -203,7 +203,8 @@ class OllamaProvider(AIProvider):
                     if http_err.code == 404:
                         raise ProviderUnavailableError(
                             f"Ollama model '{self.model}' not found on local instance. "
-                            f"Run 'ollama pull {self.model}'."
+                            f"If you already downloaded it, check Ollama's model location setting; "
+                            f"otherwise run 'ollama pull {self.model}'."
                         ) from http_err
                     elif http_err.code == 429:
                         retry_after = extract_retry_after(

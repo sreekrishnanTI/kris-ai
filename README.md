@@ -260,6 +260,21 @@ Try planning, isolation, and development commands:
 ```
 Or standard conversational queries: `hello`, `what time is it?`, or `exit`.
 
+### 4b. Web App (recommended for daily use)
+
+Double-click **`Start Kris.bat`**: KRIS starts in the background (no console window) and opens
+<http://127.0.0.1:9123/> in your browser: chat on the left, today's reminders and to-dos on the right.
+Running it again just reopens the page. Or run it in a terminal: `.\venv\Scripts\python.exe -m app.web`.
+
+Start automatically at Windows login (adds one shortcut to your Startup folder; `-Remove` undoes it):
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\autostart.ps1
+```
+
+Security: the server listens on 127.0.0.1 only (unreachable from other devices), checks the Host and
+Origin headers, and requires a random per-run token on every API call, so other websites open in your
+browser cannot talk to it. All slash commands (`/today`, `/remind ...`, `/status`) work in the web chat too.
+
 ### 5. Daily Life: Notes, To-dos & Reminders
 
 Ask in plain language ("remind me to call mom in 30 minutes", "add buy milk to my todos",
