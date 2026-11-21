@@ -69,6 +69,10 @@
   button.attach { flex: none; width: 46px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface);
                   color: var(--muted); font-size: 20px; cursor: pointer; }
   button.attach:hover { color: var(--accent); border-color: var(--accent); }
+  button.attach[hidden] { display: none; }
+  button.attach.recording { background: var(--danger); border-color: var(--danger); animation: pulse 1.2s ease-in-out infinite; }
+  button.attach:disabled { opacity: .5; cursor: default; }
+  @keyframes pulse { 50% { opacity: .55; } }
   .attachment { display: none; align-items: center; gap: 8px; margin: 0 0 8px; padding: 6px 8px 6px 12px; width: fit-content;
                 max-width: 100%; background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px; font-size: 13px; }
   .attachment.show { display: inline-flex; }
@@ -133,6 +137,7 @@
       </div>
       <form id="form">
         <button class="attach" id="attachBtn" type="button" title="Attach a PDF, Word file or photo (or drag it here / paste an image)" aria-label="Attach file">📎</button>
+        <button class="attach" id="micBtn" type="button" title="Speak to Kris" aria-label="Speak to Kris" hidden>🎤</button>
         <input type="file" id="fileInput" hidden accept=".pdf,.docx,.txt,.md,.csv,.json,.log,image/png,image/jpeg,image/webp,image/gif,image/bmp,image/tiff">
         <textarea id="input" rows="1" placeholder="Message Kris…" title="Enter to send, Shift+Enter for a new line" autofocus></textarea>
         <button class="send" id="send" type="submit">Send</button>
@@ -300,7 +305,7 @@ chatArea.addEventListener("drop", (e) => {
   if (e.dataTransfer.files.length) uploadFile(e.dataTransfer.files[0]);
 });
 
-async function send() {
+async function send(spoken) {
   const text = input.value.trim();
   if ((!text && !attachment) || busy || uploading) return;
   busy = true; sendBtn.disabled = true;
@@ -315,8 +320,10 @@ async function send() {
   log.scrollTop = log.scrollHeight;
   try {
     const r = await api("/api/chat", sent ? { message: text, attachment: sent.stored } : { message: text });
-    if (r.ok) addMessage(r.model === "command" ? "assistant command" : "assistant", r.reply, shortModel(r.model));
-    else addMessage("error", r.error);
+    if (r.ok) {
+      addMessage(r.model === "command" ? "assistant command" : "assistant", r.reply, shortModel(r.model));
+      if (spoken === true) speak(r.reply);
+    } else addMessage("error", r.error);
   } catch (e) {
     addMessage("error", "Could not reach Kris: " + e.message);
   } finally {
@@ -326,6 +333,108 @@ async function send() {
     refreshToday();
   }
 }
+
+/* ---- Voice: recorded here, turned into text by Whisper on this PC, never sent anywhere else ---- */
+const micBtn = $("micBtn");
+let rec = null;  // { ctx, stream, node, chunks, timer } while recording
+
+function speak(text, retried) {
+  if (!("speechSynthesis" in window)) return;
+  // Only voices installed on this PC; online voices would send the text to a cloud service
+  const voices = speechSynthesis.getVoices().filter((v) => v.localService && v.lang.startsWith("en"));
+  if (!voices.length) {  // the browser loads its voice list in the background
+    if (!retried) speechSynthesis.addEventListener("voiceschanged", () => speak(text, true), { once: true });
+    return;
+  }
+  const u = new SpeechSynthesisUtterance(text.replace(/\*\*/g, "").slice(0, 1500));
+  u.voice = voices.find((v) => v.lang === "en-IN") || voices[0];
+  speechSynthesis.cancel();
+  speechSynthesis.speak(u);
+}
+
+function to16k(chunks, rate) {
+  const all = new Float32Array(chunks.reduce((n, c) => n + c.length, 0));
+  let o = 0;
+  chunks.forEach((c) => { all.set(c, o); o += c.length; });
+  if (rate === 16000) return all;
+  const out = new Float32Array(Math.floor(all.length * 16000 / rate));
+  const step = rate / 16000;
+  for (let i = 0; i < out.length; i++) {  // average each window (simple anti-aliasing)
+    const a = Math.floor(i * step), b = Math.max(a + 1, Math.floor((i + 1) * step));
+    let sum = 0;
+    for (let j = a; j < b; j++) sum += all[j];
+    out[i] = sum / (b - a);
+  }
+  return out;
+}
+
+function encodeWav(chunks, rate) {
+  chunks = [to16k(chunks, rate)]; rate = 16000;
+  const length = chunks.reduce((n, c) => n + c.length, 0);
+  const view = new DataView(new ArrayBuffer(44 + length * 2));
+  const str = (o, s) => [...s].forEach((ch, i) => view.setUint8(o + i, ch.charCodeAt(0)));
+  str(0, "RIFF"); view.setUint32(4, 36 + length * 2, true); str(8, "WAVE"); str(12, "fmt ");
+  view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+  view.setUint32(24, rate, true); view.setUint32(28, rate * 2, true); view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true); str(36, "data"); view.setUint32(40, length * 2, true);
+  let o = 44;
+  chunks.forEach((c) => c.forEach((s) => { view.setInt16(o, Math.max(-1, Math.min(1, s)) * 0x7fff, true); o += 2; }));
+  return new Blob([view], { type: "audio/wav" });
+}
+
+async function startRecording() {
+  speechSynthesis.cancel();
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
+  } catch (e) {
+    addMessage("error", "Microphone not available: allow microphone access for this page in the browser.");
+    return;
+  }
+  const ctx = new AudioContext();  // device rate; converted to 16 kHz before sending
+  const source = ctx.createMediaStreamSource(stream);
+  const node = ctx.createScriptProcessor(4096, 1, 1);
+  const chunks = [];
+  node.onaudioprocess = (e) => chunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
+  source.connect(node); node.connect(ctx.destination);
+  rec = { ctx, stream, node, chunks, timer: setTimeout(stopRecording, 58000) };
+  micBtn.classList.add("recording");
+  micBtn.title = "Listening… click to stop";
+  input.placeholder = "Listening… click 🎤 again when you're done";
+}
+
+async function stopRecording() {
+  if (!rec) return;
+  const { ctx, stream, node, chunks, timer } = rec;
+  rec = null;
+  clearTimeout(timer);
+  node.disconnect(); stream.getTracks().forEach((t) => t.stop());
+  const rate = ctx.sampleRate;
+  await ctx.close();
+  micBtn.classList.remove("recording");
+  micBtn.title = "Speak to Kris";
+  micBtn.disabled = true;
+  input.placeholder = "Understanding what you said…";
+  try {
+    const res = await fetch("/api/voice", {
+      method: "POST",
+      headers: { "X-Kris-Token": TOKEN, "Content-Type": "application/octet-stream" },
+      body: encodeWav(chunks, rate),
+    });
+    const r = await res.json().catch(() => ({ ok: false, error: res.statusText }));
+    if (!r.ok) { addMessage("error", r.error || "Voice input failed."); return; }
+    input.value = r.text; autosize();
+    send(true);
+  } catch (e) {
+    addMessage("error", "Voice input failed: " + e.message);
+  } finally {
+    micBtn.disabled = false;
+    input.placeholder = "Message Kris…";
+  }
+}
+
+micBtn.onclick = () => (rec ? stopRecording() : startRecording());
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") speechSynthesis.cancel(); });
 
 function renderList(ul, items, build, emptyText) {
   ul.innerHTML = "";
@@ -359,6 +468,7 @@ async function refreshToday() {
     const t = await api("/api/today");
     $("date").textContent = t.date;
     $("model").textContent = t.model;
+    micBtn.hidden = !t.voice;
     renderList($("reminders"), t.reminders, (r) => {
       const { li, body } = itemRow(r.text, r.repeat ? r.when + "  ·  ↻ " + r.repeat : r.when);
       const x = document.createElement("button");

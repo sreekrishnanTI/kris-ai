@@ -320,6 +320,18 @@ Everything is stored locally in `data/kris_personal.db`.
 `ollama show <model>`; look for `tools` under Capabilities). `qwen3.5:2b-q4_K_M` works and fits a 4 GB GPU.
 `dolphin-llama3:8b` has no tool support: it can chat, but it cannot save anything, so use the slash commands with it.
 
+### 5d. Voice (fully offline)
+
+Click 🎤 in the web app, speak, and click it again (or stop after 60 seconds). Kris turns your speech
+into text with a local Whisper model, sends it, and reads the answer aloud. Press Esc to stop it talking.
+- Speech recognition runs on this PC (about 2 seconds per sentence on the CPU). The recording is kept
+  in memory only and is never saved or sent anywhere.
+- Answers are read with Windows' built-in voices; online voices are never used.
+- Setup (once): `pip install faster-whisper==1.2.1` and download the model into `data/models/whisper-small`
+  (`Systran/faster-whisper-small` from Hugging Face, about 460 MB). Without the model the 🎤 button is hidden.
+- Optional `.env` settings: `KRIS_VOICE_LANGUAGE=en` (default; `auto` detects the language, about
+  2 seconds slower) and `KRIS_VOICE_MODEL_DIR` for a different model folder.
+
 ### 5b. Documents (read-only)
 
 Let Kris read PDF, Word (.docx) and text files in folders you choose, then ask about them:

@@ -47,7 +47,12 @@ def main() -> None:
     from app.web.server import KrisWebApp, create_server
 
     agent = create_agent()
-    app = KrisWebApp(agent=agent, store=agent.personal_store, uploads_dir=agent.uploads_dir)
+    from app.core.config import PROJECT_ROOT
+    from app.personal.speech import SpeechRecognizer
+
+    data_dir = agent.uploads_dir.parent if agent.uploads_dir else PROJECT_ROOT / "data"
+    app = KrisWebApp(agent=agent, store=agent.personal_store, uploads_dir=agent.uploads_dir,
+                     speech=SpeechRecognizer.from_env(data_dir))
 
     def on_due(reminder) -> None:
         app.push_notification(reminder)

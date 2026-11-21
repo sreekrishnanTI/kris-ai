@@ -78,10 +78,11 @@ class KrisWebApp:
     """Application logic behind the HTTP layer (kept separate so it is easy to test)."""
 
     def __init__(self, agent: Any, store: Any, token: Optional[str] = None,
-                 uploads_dir: Optional[Path] = None) -> None:
+                 uploads_dir: Optional[Path] = None, speech: Any = None) -> None:
         self.agent = agent
         self.store = store
         self.uploads_dir = uploads_dir
+        self.speech = speech  # SpeechRecognizer, or None when voice input is not installed
         self.token = token or secrets.token_urlsafe(32)
         self._agent_lock = threading.Lock()  # the Agent is not thread-safe; one turn at a time
         self._notify_lock = threading.Lock()
@@ -117,6 +118,20 @@ class KrisWebApp:
         except UploadError as exc:
             return {"ok": False, "error": str(exc)}
         return {"ok": True, "attachment": stored.name}
+
+    def voice(self, wav_bytes: bytes) -> dict[str, Any]:
+        """Turn a recording into text on this PC; the audio is not stored."""
+        from app.personal.speech import SpeechError
+
+        if self.speech is None:
+            return {"ok": False, "error": "Voice input is not installed (see README, section Voice)."}
+        try:
+            text = self.speech.transcribe(wav_bytes)
+        except SpeechError as exc:
+            return {"ok": False, "error": str(exc)}
+        if not text:
+            return {"ok": False, "error": "I didn't catch that. Please try again."}
+        return {"ok": True, "text": text}
 
     def chat(self, message: str, attachment: Optional[str] = None) -> dict[str, Any]:
         text = message.strip()
@@ -182,6 +197,7 @@ class KrisWebApp:
         return {
             "date": dt.date.today().strftime("%A %d %B %Y"),
             "model": getattr(self.agent.provider, "model", ""),
+            "voice": self.speech is not None,
             "reminders": [{"id": r.id, "text": r.text, "when": format_due(r.due_at),
                            "repeat": describe_repeat(r.repeat, r.due_at)} for r in reminders],
             "todos": [{"id": t.id, "text": t.text, "due": format_due(t.due_at)} for t in todos],
@@ -274,24 +290,41 @@ def make_handler(app: KrisWebApp, port: int) -> type[BaseHTTPRequestHandler]:
                 return None
             return data
 
-        def _handle_upload(self) -> None:
+        def _read_raw(self, max_bytes: int, too_large: str) -> Optional[bytes]:
             if self.headers.get("Content-Type", "") != "application/octet-stream":
-                self._json(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, {"error": "Raw file body required."})
-                return
+                self._json(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, {"error": "Raw body required."})
+                return None
             try:
                 length = int(self.headers.get("Content-Length", "0"))
             except ValueError:
                 length = -1
-            if not 0 < length <= MAX_UPLOAD_BYTES:
-                self._json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "Files must be under 30 MB."})
+            if not 0 < length <= max_bytes:
+                self._json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": too_large})
+                return None
+            return self.rfile.read(length)
+
+        def _handle_upload(self) -> None:
+            data = self._read_raw(MAX_UPLOAD_BYTES, "Files must be under 30 MB.")
+            if data is None:
                 return
             filename = unquote(self.headers.get("X-Filename", ""))[:200]
-            data = self.rfile.read(length)
             try:
                 self._json(HTTPStatus.OK, app.upload(filename, data))
             except Exception as exc:
                 logger.exception("Upload failed: %s", type(exc).__name__)
                 self._json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": "Upload failed."})
+
+        def _handle_voice(self) -> None:
+            from app.personal.speech import MAX_AUDIO_BYTES
+
+            data = self._read_raw(MAX_AUDIO_BYTES, "Recordings can be at most 60 seconds.")
+            if data is None:
+                return
+            try:
+                self._json(HTTPStatus.OK, app.voice(data))
+            except Exception as exc:
+                logger.exception("Voice transcription failed: %s", type(exc).__name__)
+                self._json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": "Voice transcription failed."})
 
         # ---- routes -------------------------------------------------------------
         def do_GET(self) -> None:  # noqa: N802 (stdlib naming)
@@ -331,6 +364,9 @@ def make_handler(app: KrisWebApp, port: int) -> type[BaseHTTPRequestHandler]:
                 return
             if path == "/api/upload":
                 self._handle_upload()
+                return
+            if path == "/api/voice":
+                self._handle_voice()
                 return
             data = self._read_json()
             if data is None:
