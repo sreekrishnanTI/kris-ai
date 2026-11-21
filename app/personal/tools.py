@@ -428,10 +428,11 @@ class ReadDocumentTool(BaseTool):
 
 
 class SearchDocumentsTool(BaseTool):
-    def __init__(self, library: Any) -> None:
+    def __init__(self, library: Any, name_search: Optional[Callable[[str], dict[str, Any]]] = None) -> None:
         super().__init__(
             name="search_documents",
-            description="Find the user's documents whose text contains all the given words.",
+            description=("Search the TEXT INSIDE the user's documents (in folders they allowed) for words, e.g. "
+                         "'which document mentions my IFSC code'. To find a file by its NAME, use find_files."),
             autonomy_level=AutonomyLevel.LEVEL_0,
             input_schema={
                 "type": "object",
@@ -441,6 +442,7 @@ class SearchDocumentsTool(BaseTool):
             },
         )
         self.library = library
+        self.name_search = name_search
 
     def _run(self, arguments: dict[str, Any]) -> dict[str, Any]:
         from app.personal.documents import DocumentAccessError
@@ -449,14 +451,23 @@ class SearchDocumentsTool(BaseTool):
             hits = self.library.search(arguments["query"])
         except DocumentAccessError as exc:
             raise ToolValidationError(str(exc)) from None
+        if not hits and self.name_search is not None:
+            # Small models pick this tool for "find my resume"; fall back to matching file names
+            named = self.name_search(arguments["query"])
+            if named["count"]:
+                return {"count": 0, "matches": [], "files_named": named["results"],
+                        "note": "No document text contains those words, but these files have them in their NAME."}
+        if not hits:
+            return {"count": 0, "matches": [], "note": "No document contains those words. This is the final answer: "
+                    "tell the user; do not search again with the same words."}
         return {"count": len(hits), "matches": hits}
 
 
 DOCUMENT_TOOL_NAMES = frozenset({"list_documents", "read_document", "search_documents"})
 
 
-def create_document_tools(library: Any) -> list[BaseTool]:
-    return [ListDocumentsTool(library), ReadDocumentTool(library), SearchDocumentsTool(library)]
+def create_document_tools(library: Any, name_search: Optional[Callable[[str], dict[str, Any]]] = None) -> list[BaseTool]:
+    return [ListDocumentsTool(library), ReadDocumentTool(library), SearchDocumentsTool(library, name_search)]
 
 
 PERSONAL_TOOL_CLASSES = (
@@ -480,3 +491,129 @@ PERSONAL_TOOL_NAMES = frozenset(
 
 def create_personal_tools(store: PersonalStore) -> list[BaseTool]:
     return [cls(store) for cls in PERSONAL_TOOL_CLASSES]
+
+
+# ---- PC helpers (v0.9) -------------------------------------------------------------------------
+class PCStatusTool(BaseTool):
+    def __init__(self, status: Callable[[], dict[str, Any]]) -> None:
+        super().__init__(
+            name="pc_status",
+            description="Check this PC: battery level and charging, free disk space, memory use, and how long it has been on.",
+            autonomy_level=AutonomyLevel.LEVEL_0,
+            input_schema={"type": "object", "properties": {}, "additionalProperties": False},
+        )
+        self.status = status
+
+    def _run(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        from app.personal.pc import format_status
+
+        status = self.status()
+        # Ready-made sentences: small models otherwise do their own (wrong) disk arithmetic
+        return {"summary": format_status(status), **status}
+
+
+class FindFilesTool(BaseTool):
+    def __init__(self, folders: Callable[[], dict[str, Any]]) -> None:
+        from app.personal.pc import FOLDER_NAMES
+
+        super().__init__(
+            name="find_files",
+            description=("Find files or folders on this PC by their NAME, e.g. 'find my resume', 'where is my "
+                         "passport scan'. Use this whenever the user asks to find, locate or open a file. Searches "
+                         "Desktop, Documents, Downloads, Pictures, Music and Videos; returns full paths, newest first."),
+            autonomy_level=AutonomyLevel.LEVEL_0,
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "maxLength": 200,
+                              "description": "Words from the file name, e.g. 'passport' or 'invoice march'."},
+                    "folder": {"type": "string", "enum": list(FOLDER_NAMES),
+                               "description": "Only search this folder (optional)."},
+                },
+                "required": ["query"],
+                "additionalProperties": False,
+            },
+        )
+        self.folders = folders
+
+    def _run(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        from app.personal.pc import PCHelperError, find_files
+
+        roots = self.folders()
+        folder = str(arguments.get("folder") or "").lower()
+        if folder:
+            if folder not in roots:
+                raise ToolValidationError(f"Folder must be one of: {', '.join(roots)}.")
+            roots = {folder: roots[folder]}
+        try:
+            return find_files(arguments["query"], roots)
+        except PCHelperError as exc:
+            raise ToolValidationError(str(exc)) from None
+
+
+class OpenAppTool(BaseTool):
+    def __init__(self, launcher: Any) -> None:
+        super().__init__(
+            name="open_app",
+            description="Open an installed app on this PC by name, e.g. 'calculator', 'chrome', 'whatsapp', 'notepad'.",
+            autonomy_level=AutonomyLevel.LEVEL_1,
+            input_schema={
+                "type": "object",
+                "properties": {"name": {"type": "string", "maxLength": 100, "description": "The app's name."}},
+                "required": ["name"],
+                "additionalProperties": False,
+            },
+        )
+        self.launcher = launcher
+
+    def _run(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        from app.personal.pc import PCHelperError
+
+        try:
+            opened = self.launcher.open(arguments["name"])
+        except PCHelperError as exc:
+            raise ToolValidationError(str(exc)) from None
+        return {"opened": opened, "where": "on the PC screen"}
+
+
+class OpenFileOrFolderTool(BaseTool):
+    def __init__(self, folders: Callable[[], dict[str, Any]], start: Optional[Callable[[str], None]] = None) -> None:
+        super().__init__(
+            name="open_file_or_folder",
+            description=("Open a folder in File Explorer, or a file (document, photo, video ...) with its usual app, "
+                         "on this PC. Give a full path from find_files, or a folder name: desktop, documents, "
+                         "downloads, pictures, music, videos. Programs and scripts are never opened."),
+            autonomy_level=AutonomyLevel.LEVEL_1,
+            input_schema={
+                "type": "object",
+                "properties": {"target": {"type": "string", "maxLength": 1000,
+                                          "description": "Full path, or a folder name like 'downloads'."}},
+                "required": ["target"],
+                "additionalProperties": False,
+            },
+        )
+        self.folders = folders
+        self.start = start
+
+    def _run(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        import os
+
+        from app.personal.pc import PCHelperError, resolve_open_target
+
+        try:
+            path = resolve_open_target(arguments["target"], self.folders())
+        except PCHelperError as exc:
+            raise ToolValidationError(str(exc)) from None
+        (self.start or os.startfile)(str(path))
+        return {"opened": path.name or str(path), "type": "folder" if path.is_dir() else "file",
+                "where": "on the PC screen"}
+
+
+PC_TOOL_NAMES = frozenset({"pc_status", "find_files", "open_app", "open_file_or_folder"})
+
+
+def create_pc_tools() -> list[BaseTool]:
+    from app.personal.pc import AppLauncher, pc_status, user_folders
+
+    return [PCStatusTool(pc_status), FindFilesTool(user_folders), OpenAppTool(AppLauncher()),
+            OpenFileOrFolderTool(user_folders)]

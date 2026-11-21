@@ -70,10 +70,12 @@ def create_agent(settings: Optional[Settings] = None) -> Agent:
     # 2b. Personal store (notes, to-dos, reminders) lives next to the memory database
     from app.personal import (
         DOCUMENT_TOOL_NAMES,
+        PC_TOOL_NAMES,
         PERSONAL_TOOL_NAMES,
         DocumentLibrary,
         PersonalStore,
         create_document_tools,
+        create_pc_tools,
         create_personal_tools,
     )
     uploads_dir = None
@@ -84,6 +86,8 @@ def create_agent(settings: Optional[Settings] = None) -> Agent:
         personal_store = PersonalStore(":memory:")
     # Document text must never leave this PC, so document tools exist only with local models
     documents_enabled = settings.ai_provider.lower() in {"ollama", "mock"}
+    # Same for file names and PC details, and opening apps needs a real Windows PC
+    pc_enabled = documents_enabled and sys.platform == "win32"
     vision = None
     if settings.ai_provider.lower() == "ollama":
         from app.personal.vision import VisionReader
@@ -113,6 +117,7 @@ def create_agent(settings: Optional[Settings] = None) -> Agent:
             "get_workspace_diff",
             *PERSONAL_TOOL_NAMES,
             *(DOCUMENT_TOOL_NAMES if documents_enabled else ()),
+            *(PC_TOOL_NAMES if pc_enabled else ()),
         ]),
     )
 
@@ -127,8 +132,15 @@ def create_agent(settings: Optional[Settings] = None) -> Agent:
         library = DocumentLibrary(
             personal_store, vision=vision, extra_roots=(uploads_dir,) if uploads_dir else ()
         )
-        for document_tool in create_document_tools(library):
+        name_search = None
+        if pc_enabled:
+            from app.personal.pc import find_files, user_folders
+            name_search = lambda query: find_files(query, user_folders())  # noqa: E731
+        for document_tool in create_document_tools(library, name_search):
             tool_registry.register(document_tool)
+    if pc_enabled:
+        for pc_tool in create_pc_tools():
+            tool_registry.register(pc_tool)
 
     # 6. Planning & Human Approval Manager
     from app.planning.approval import ApprovalManager

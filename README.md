@@ -320,6 +320,20 @@ Everything is stored locally in `data/kris_personal.db`.
 `ollama show <model>`; look for `tools` under Capabilities). `qwen3.5:2b-q4_K_M` works and fits a 4 GB GPU.
 `dolphin-llama3:8b` has no tool support: it can chat, but it cannot save anything, so use the slash commands with it.
 
+### 5f. PC helpers
+
+Ask in plain words, e.g. *"How much battery do I have?"*, *"Is my C drive almost full?"*,
+*"Find my resume"*, *"Open my downloads folder"*, *"Open WhatsApp"*. Or type `/pc` for battery, disk and memory.
+
+- **Find files** by words in their name, in Desktop, Documents, Downloads, Pictures, Music and Videos
+  (program files and Python environments are skipped).
+- **Open apps** from the Windows Start menu list. Uninstallers are never opened.
+- **Open folders and files** with their usual app. Programs and scripts (`.exe`, `.bat`, `.ps1`, `.msi`, `.lnk`, ...)
+  are never opened, so a file name the model picked up somewhere cannot run code.
+- Kris cannot change, move or delete files.
+- These tools exist only with local models (Ollama), so file names never leave the PC.
+  Asked from the phone, apps and files open on the PC screen.
+
 ### 5e. Use Kris from your phone (home Wi-Fi, off by default)
 
 1. On the PC, double-click **`Set Kris phone password.bat`** and choose a password (at least 8 characters).

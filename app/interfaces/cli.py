@@ -242,6 +242,13 @@ class CLI:
                 from app.personal import build_briefing
 
                 out("\n" + build_briefing(store) + "\n\nOpen to-dos:\n" + "\n".join(fmt_todos(store.list_todos())) + "\n")
+            elif cmd == "/pc":
+                if sys.platform != "win32":
+                    out("\n/pc works on Windows only.\n")
+                else:
+                    from app.personal.pc import format_status, pc_status
+
+                    out("\n" + format_status(pc_status()) + "\n")
             else:
                 return False
         except (TimeParseError, ValueError) as exc:
@@ -414,6 +421,7 @@ class CLI:
             "",
             "DAILY LIFE (works without the AI model):",
             "  /today                    - Your day: today's reminders, overdue and open to-dos",
+            "  /pc                       - This PC: battery, free disk space, memory",
             "  /note <text>              - Save a note",
             "  /notes [keyword]          - List or search notes",
             "  /delnote <id>             - Delete a note",
@@ -503,7 +511,7 @@ class CLI:
             return True
 
         if cmd in {"/note", "/notes", "/delnote", "/todo", "/todos", "/done", "/deltodo", "/remind", "/reminders",
-                   "/cancel", "/snooze", "/today", "/allow", "/disallow", "/folders", "/docs", "/backup", "/forget"}:
+                   "/cancel", "/snooze", "/today", "/pc", "/allow", "/disallow", "/folders", "/docs", "/backup", "/forget"}:
             return self._handle_personal_command(cmd, arg)
 
         elif cmd == "/status":
