@@ -68,7 +68,7 @@ class TestProviderRouter(unittest.TestCase):
         self.assertIsInstance(provider, MockProvider)
 
     def test_router_preserves_provider_specific_default_timeouts(self) -> None:
-        """Verify router preserves Gemini (30s) and Ollama (60s) defaults when unset."""
+        """Verify router preserves Gemini (30s) and Ollama (180s) defaults when unset."""
         gemini_settings = Settings(
             ai_provider="gemini",
             ai_model="gemini-1.5-flash",
@@ -86,7 +86,7 @@ class TestProviderRouter(unittest.TestCase):
         )
         ollama = ProviderRouter.create_provider(settings=ollama_settings)
         self.assertIsInstance(ollama, OllamaProvider)
-        self.assertEqual(ollama.timeout, 60.0)
+        self.assertEqual(ollama.timeout, 180.0)
 
     def test_router_propagates_custom_timeout_override(self) -> None:
         """Verify explicit ai_timeout_seconds overrides defaults for both providers."""

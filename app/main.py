@@ -206,8 +206,8 @@ def create_agent(settings: Optional[Settings] = None) -> Agent:
     # Pick up recent conversation from before a restart
     from app.memory.conversations import restore_context
     restore_context(memory, persistent_memory)
-    # Reminder tools check the model's arguments against the user's own words
-    for name in ("add_reminder", "update_reminder"):
+    # Reminder and app tools check the model's arguments against the user's own words
+    for name in ("add_reminder", "update_reminder", "open_app"):
         reminder_tool = tool_registry.get(name)
         if reminder_tool is not None:
             reminder_tool.user_message = lambda: agent.current_input

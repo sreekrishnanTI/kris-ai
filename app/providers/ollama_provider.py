@@ -33,7 +33,8 @@ logger = get_logger("provider.ollama")
 
 DEFAULT_OLLAMA_BASE_URL = "http://localhost:11434"
 DEFAULT_OLLAMA_MODEL = "llama3.2"
-DEFAULT_TIMEOUT_SECONDS = 60.0
+# Local models on a small GPU write ~6-7 words/s, so a long answer needs minutes, not 60 s
+DEFAULT_TIMEOUT_SECONDS = 180.0
 # Ollama defaults to a 4096-token context on small GPUs; reading a multi-part document
 # overflows that and the model runs out of room before answering.
 CONTEXT_TOKENS = 8192

@@ -289,6 +289,9 @@ class AppLauncher:
         wanted = " ".join(words)
         exact = [a for a in apps if " ".join(_words(a["name"])) == wanted]
         matches = exact or [a for a in apps if all(w in a["name"].lower() for w in words)]
+        if not matches and len(words) >= 2:
+            # People say names loosely ("epic game store" for "Epic Games Launcher"): allow one missing word
+            matches = [a for a in apps if sum(w in a["name"].lower() for w in words) >= len(words) - 1]
         if len(matches) == 1:
             return matches[0]
         if not matches:
@@ -296,7 +299,19 @@ class AppLauncher:
         names = ", ".join(sorted(a["name"] for a in matches)[:10])
         raise PCHelperError(f"Several apps match '{name}': {names}. Ask the user which one.")
 
-    def open(self, name: str) -> str:
-        app = self.find(name)
+    def grounded_name(self, name: str, said: str) -> str:
+        """The app the user actually named. Small models sometimes swap in another app
+        (asked for the calculator, opened Excel), so the name must come from the user's words."""
+        said_words = set(_words(said))
+        if not said_words or set(_words(name)) & said_words:
+            return name
+        named = [a for a in self.apps() if set(_words(a["name"])) <= said_words]
+        if len(named) == 1:
+            return named[0]["name"]
+        raise PCHelperError(f"The user did not ask for '{name}'. Open only the app the user named, "
+                            "or ask which app they mean.")
+
+    def open(self, name: str, said: str = "") -> str:
+        app = self.find(self.grounded_name(name, said))
         self._start(f"shell:AppsFolder\\{app['id']}")
         return app["name"]

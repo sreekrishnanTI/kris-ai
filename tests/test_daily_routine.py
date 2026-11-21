@@ -24,6 +24,8 @@ class TestRepeatFromUserWords(unittest.TestCase):
             "remind me at 8am every day to take medicine": "every day 8am",
             "Remind me to pay the credit card bill every month on the 5th": "every month on the 5th",
             "drink water every 2 hours": "every 2 hours",
+            "Remind me to pay rent on the 5th of every month at 10am": "every month on the 5 10am",
+            "remind me on the 31st of each month to pay the card bill": "every month on the 31",
             "remind me every monday at 9:30 to call mom": "every monday 9:30",
             "remind me tomorrow at 5pm": None,
             "every day and every monday": None,  # ambiguous: leave it to the model
@@ -76,6 +78,7 @@ class TestRepeatFromUserWords(unittest.TestCase):
         self.assertEqual(strip_time_words("Pay daily allowance"), "Pay daily allowance")
         self.assertEqual(strip_time_words("Remind me to call mom tomorrow at 5pm"), "call mom")
         self.assertEqual(strip_time_words("drink water every 2 hours"), "drink water")
+        self.assertEqual(strip_time_words("pay rent on the 5th of every month"), "pay rent")
 
 
 class TestParseRepeat(unittest.TestCase):
@@ -89,6 +92,7 @@ class TestParseRepeat(unittest.TestCase):
             "every saturday 6pm": ("weekly", dt.datetime(2026, 11, 21, 18, 0)),
             "every month on the 1st 9am": ("monthly:1", dt.datetime(2026, 12, 1, 9, 0)),
             "monthly 25th": ("monthly:25", dt.datetime(2026, 11, 25, 9, 0)),
+            "on the 5th of every month at 10am": ("monthly:5", dt.datetime(2026, 12, 5, 10, 0)),
             "every 2 hours": ("interval:7200", dt.datetime(2026, 11, 21, 12, 0)),
             "every 30 minutes": ("interval:1800", dt.datetime(2026, 11, 21, 10, 30)),
         }

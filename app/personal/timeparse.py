@@ -141,6 +141,14 @@ def _clock_or_default(text: str, original: str) -> tuple[int, int]:
     return clock
 
 
+# "on the 5th of every month" is how people say it; the rules below read "every month on the 5th"
+_DAY_OF_MONTH_RE = re.compile(r"\b(?:on\s+)?(?:the\s+)?(\d{1,2})(?:st|nd|rd|th)?\s+of\s+(?:every|each)\s+month\b")
+
+
+def _month_first(text: str) -> str:
+    return _DAY_OF_MONTH_RE.sub(lambda m: f"every month on the {m.group(1)}", text)
+
+
 def parse_repeat(text: str, now: Optional[dt.datetime] = None) -> Optional[tuple[str, dt.datetime]]:
     """Parse a repeating phrase into (rule, first due time); None if the phrase is not a repeat.
 
@@ -150,7 +158,7 @@ def parse_repeat(text: str, now: Optional[dt.datetime] = None) -> Optional[tuple
     """
     now = (now or dt.datetime.now()).replace(microsecond=0)
     raw = " ".join(str(text or "").lower().split())
-    raw = raw.replace(" at ", " ").strip()
+    raw = _month_first(raw).replace(" at ", " ").strip()
     if not (raw.startswith("every") or raw.startswith("daily") or raw.startswith("monthly")
             or raw.startswith("weekdays")):
         return None
@@ -208,7 +216,7 @@ def find_repeat_phrase(message: str) -> Optional[str]:
 
     Returns None unless the message contains exactly one repeat phrase.
     """
-    text = " ".join(str(message or "").lower().split())
+    text = _month_first(" ".join(str(message or "").lower().split()))
     found = _REPEAT_IN_TEXT_RE.findall(text)
     if len(found) != 1:
         return None
@@ -258,6 +266,7 @@ def strip_time_words(text: str) -> str:
     # A bare "daily"/"weekdays" can be a real word in the text ("pay daily allowance"), so keep those
     spans = [m.span() for m in _REPEAT_IN_TEXT_RE.finditer(lowered) if m.group(0) not in {"daily", "weekdays"}]
     spans += [m.span() for m in _TIME_WORDS_RE.finditer(lowered)]
+    spans += [m.span() for m in _DAY_OF_MONTH_RE.finditer(lowered)]
     for start, end in sorted(spans, reverse=True):
         value = value[:start] + " " + value[end:]
     value = " ".join(value.split())

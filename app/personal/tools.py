@@ -565,12 +565,13 @@ class OpenAppTool(BaseTool):
             },
         )
         self.launcher = launcher
+        self.user_message: Callable[[], str] = lambda: ""  # wired to the agent's current input
 
     def _run(self, arguments: dict[str, Any]) -> dict[str, Any]:
         from app.personal.pc import PCHelperError
 
         try:
-            opened = self.launcher.open(arguments["name"])
+            opened = self.launcher.open(arguments["name"], self.user_message())
         except PCHelperError as exc:
             raise ToolValidationError(str(exc)) from None
         return {"opened": opened, "where": "on the PC screen"}

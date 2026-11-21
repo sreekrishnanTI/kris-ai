@@ -138,6 +138,21 @@ class TestApps(unittest.TestCase):
             self.launcher.find("uninstall node")
         with self.assertRaises(PCHelperError):
             self.launcher.find("photoshop")
+        self.assertEqual(self.launcher.find("visual studio code editor")["name"], "Visual Studio Code")
+        with self.assertRaises(PCHelperError):
+            self.launcher.find("photoshop editor")  # one word matching nothing else is not enough
+
+    def test_app_must_be_the_one_the_user_named(self):
+        tool = OpenAppTool(self.launcher)
+        tool.user_message = lambda: "Open the calculator"
+        result = tool.execute({"name": "Excel"})  # the model swapped in another app
+        self.assertEqual(result.data["opened"], "Calculator")
+        tool.user_message = lambda: "open chrome please"
+        self.assertEqual(tool.execute({"name": "Google Chrome"}).data["opened"], "Google Chrome")
+        tool.user_message = lambda: "open my browser"
+        self.assertFalse(tool.execute({"name": "Excel"}).success)
+        self.assertEqual(self.started, ["shell:AppsFolder\\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App",
+                                        "shell:AppsFolder\\Chrome"])
 
     def test_open_tool_starts_the_start_menu_entry(self):
         result = OpenAppTool(self.launcher).execute({"name": "calculator"})
