@@ -191,6 +191,9 @@ def create_agent(settings: Optional[Settings] = None) -> Agent:
         workspace_manager=workspace_manager,
         personal_store=personal_store,
     )
+    # Pick up recent conversation from before a restart
+    from app.memory.conversations import restore_context
+    restore_context(memory, persistent_memory)
     # Reminder tools check the model's arguments against the user's own words
     for name in ("add_reminder", "update_reminder"):
         reminder_tool = tool_registry.get(name)

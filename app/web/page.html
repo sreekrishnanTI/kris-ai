@@ -51,6 +51,8 @@
   .thinking { align-self: flex-start; color: var(--muted); font-size: 13px; padding: 4px 2px; }
   .thinking::after { content: ""; animation: dots 1.2s steps(4) infinite; }
   @keyframes dots { 0% { content: ""; } 25% { content: "."; } 50% { content: ".."; } 75% { content: "..."; } }
+  .day { align-self: center; font-size: 12px; color: var(--muted); background: var(--surface-2);
+         padding: 2px 10px; border-radius: 999px; }
   .empty { margin: auto; text-align: center; color: var(--muted); max-width: 420px; }
   .empty h2 { color: var(--text); font-size: 20px; margin: 0 0 6px; }
   .chips { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-top: 14px; }
@@ -421,8 +423,18 @@ $("form").addEventListener("submit", (e) => { e.preventDefault(); send(); });
 (async function init() {
   try {
     const h = await api("/api/history");
-    if (h.messages.length) h.messages.forEach((m) => addMessage(m.role === "user" ? "user" : "assistant", m.content, m.role === "user" ? null : "Kris"));
-    else showEmpty();
+    let lastDay = null;
+    h.messages.forEach((m) => {
+      if (m.day && m.day !== lastDay) {
+        const d = document.createElement("div");
+        d.className = "day";
+        d.textContent = m.day;
+        log.appendChild(d);
+        lastDay = m.day;
+      }
+      addMessage(m.role === "user" ? "user" : "assistant", m.content, m.role === "user" ? null : "Kris");
+    });
+    if (!h.messages.length) showEmpty();
   } catch (e) { showEmpty(); }
   refreshToday();
   pollNotifications();

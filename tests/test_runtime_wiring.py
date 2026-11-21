@@ -75,8 +75,10 @@ class TestRuntimePersistentMemoryWiring(unittest.TestCase):
         # =====================================================================
         agent_session_2 = create_agent(settings=self.settings)
         try:
-            # Verify short-term memory is completely clean in session 2
-            self.assertEqual(len(agent_session_2.memory.get_messages()), 0)
+            # The recent turn from session 1 is restored as context (v0.6), nothing more
+            restored = agent_session_2.memory.get_messages()
+            self.assertEqual([m.role for m in restored], [MessageRole.USER, MessageRole.ASSISTANT])
+            self.assertEqual(restored[0].content, "My preferred name is KRISGON.")
 
             # Verify persistent store still holds the durable record from session 1
             retrieved_pref = agent_session_2.persistent_memory.get_preference("preferred_name")

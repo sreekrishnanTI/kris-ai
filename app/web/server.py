@@ -40,6 +40,22 @@ TOKEN_PLACEHOLDER = "__KRIS_TOKEN__"
 # Appended to the user's message so the model knows which uploaded file to read
 ATTACHMENT_HINT = "\n\n[Attached file: {path} - read it with read_document]"
 _ATTACHMENT_HINT_RE = re.compile(r"\n\n\[Attached file: (.+?) - read it with read_document\]$")
+HISTORY_TURNS = 25  # earlier turns shown in the chat window when it opens
+
+
+def _local_day(iso: str) -> str:
+    """'Today', 'Yesterday' or e.g. 'Thu 19 Nov' for a saved timestamp."""
+    try:
+        when = dt.datetime.fromisoformat(iso)
+    except ValueError:
+        return ""
+    day = (when.astimezone() if when.tzinfo else when).date()
+    today = dt.date.today()
+    if day == today:
+        return "Today"
+    if day == today - dt.timedelta(days=1):
+        return "Yesterday"
+    return day.strftime("%a %d %b %Y")
 
 _SECURITY_HEADERS = {
     "Content-Security-Policy": (
@@ -136,18 +152,25 @@ class KrisWebApp:
         return "\n".join(part.strip("\n") for part in output).strip()
 
     def history(self) -> list[dict[str, str]]:
-        """User and assistant turns from the current session (tool payloads are not shown)."""
+        """Recent conversation, including earlier sessions when they are saved (tool payloads are not shown)."""
+        from app.memory.conversations import recent_turns
+
+        persistent = getattr(self.agent, "persistent_memory", None)
         with self._agent_lock:
-            messages = self.agent.memory.get_messages()
+            if persistent is not None:
+                entries = []
+                for turn in recent_turns(persistent, limit=HISTORY_TURNS):
+                    day = _local_day(turn.created_at)
+                    entries += [("user", turn.user, day), ("assistant", turn.assistant, day)]
+            else:
+                entries = [(m.role.value, m.content, "") for m in self.agent.memory.get_messages()
+                           if m.role in (MessageRole.USER, MessageRole.ASSISTANT) and m.content]
         shown = []
-        for m in messages:
-            if m.role not in (MessageRole.USER, MessageRole.ASSISTANT) or not m.content:
-                continue
-            content = m.content
+        for role, content, day in entries:
             match = _ATTACHMENT_HINT_RE.search(content)
             if match:  # show the attachment as a short label, not the internal hint
                 content = content[: match.start()] + f"\n[attached: {Path(match.group(1)).name}]"
-            shown.append({"role": m.role.value, "content": content})
+            shown.append({"role": role, "content": content, "day": day})
         return shown
 
     # ---- Today panel ----------------------------------------------------------

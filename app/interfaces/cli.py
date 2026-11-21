@@ -8,6 +8,7 @@ gates for autonomous plans, and graceful handling of termination interrupts.
 from __future__ import annotations
 
 import os
+from pathlib import Path
 import sys
 from typing import Any, Callable, Optional
 
@@ -214,6 +215,29 @@ class CLI:
                         docs = library.list_documents(arg, limit=60)
                         lines = [f"  {short_path(d.path, roots)}  ({d.size_kb} KB)" for d in docs] or ["  (none)"]
                         out("\nDOCUMENTS" + (f" matching '{arg}'" if arg else "") + ":\n" + "\n".join(lines) + "\n")
+            elif cmd == "/backup":
+                from app.core.config import PROJECT_ROOT
+                from app.personal.backup import BackupError, create_backup
+
+                uploads = getattr(self._agent, "uploads_dir", None)
+                default_dir = (Path(uploads).parent if uploads else PROJECT_ROOT / "data") / "backups"
+                try:
+                    path = create_backup(Path(arg.strip('" ')) if arg else default_dir, store,
+                                         getattr(self._agent, "persistent_memory", None), uploads)
+                except (BackupError, OSError) as exc:
+                    out(f"\nBackup failed: {exc}\n")
+                else:
+                    out(f"\nBackup saved: {path}  ({max(1, path.stat().st_size // 1024)} KB)\n"
+                        "It contains your chats, notes, reminders and uploads, unencrypted - keep it somewhere private.\n")
+            elif cmd == "/forget":
+                if arg.lower() != "confirm":
+                    out("\nThis permanently deletes ALL saved conversations (notes, to-dos and reminders are kept)."
+                        "\nType /forget confirm to do it.\n")
+                else:
+                    from app.memory.conversations import forget_conversations
+
+                    removed = forget_conversations(getattr(self._agent, "persistent_memory", None), self._agent.memory)
+                    out(f"\nDeleted {removed} saved conversation turns. Kris starts fresh.\n")
             elif cmd == "/today":
                 from app.personal import build_briefing
 
@@ -404,6 +428,11 @@ class CLI:
             "  /snooze <id> [minutes]    - Remind again later (default 10 minutes)",
             "  /cancel <id>              - Cancel a reminder (stops a repeating one)",
             "",
+            "MEMORY & BACKUP:",
+            "  Ask 'what did I tell you about ...?' to search earlier conversations",
+            "  /backup [folder]          - Save chats, notes, reminders and uploads to one zip file",
+            "  /forget                   - Delete all saved conversations (asks to confirm)",
+            "",
             "DOCUMENTS (read-only, only folders you allow):",
             "  /allow <folder>           - Let Kris read PDF, Word and text files in a folder",
             "  /folders                  - Show allowed folders",
@@ -474,7 +503,7 @@ class CLI:
             return True
 
         if cmd in {"/note", "/notes", "/delnote", "/todo", "/todos", "/done", "/deltodo", "/remind", "/reminders",
-                   "/cancel", "/snooze", "/today", "/allow", "/disallow", "/folders", "/docs"}:
+                   "/cancel", "/snooze", "/today", "/allow", "/disallow", "/folders", "/docs", "/backup", "/forget"}:
             return self._handle_personal_command(cmd, arg)
 
         elif cmd == "/status":

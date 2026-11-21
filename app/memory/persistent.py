@@ -303,6 +303,14 @@ class SQLitePersistentMemory(BasePersistentMemory):
             metadata=metadata,
         )
 
+    def backup_to(self, dest_path: str | Path) -> None:
+        """Write a consistent copy of the database to dest_path (safe while in use)."""
+        dest = sqlite3.connect(str(dest_path))
+        try:
+            self._conn.backup(dest)
+        finally:
+            dest.close()
+
     def close(self) -> None:
         """Safely close SQLite connection."""
         if self._conn:

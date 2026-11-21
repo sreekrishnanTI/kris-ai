@@ -104,6 +104,15 @@ class PersonalStore:
         with self._lock:
             self._conn.close()
 
+    def backup_to(self, dest_path: str) -> None:
+        """Write a consistent copy of the database to dest_path (safe while Kris is running)."""
+        dest = sqlite3.connect(dest_path)
+        try:
+            with self._lock:
+                self._conn.backup(dest)
+        finally:
+            dest.close()
+
     # ---- Notes -----------------------------------------------------------
     def add_note(self, text: str) -> Note:
         clean = _clean(text, MAX_NOTE_LENGTH, "Note")

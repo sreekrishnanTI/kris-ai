@@ -301,7 +301,18 @@ KRIS was closed are shown at the next start. You can also say "move my dentist r
 
 **Daily briefing:** once a day at 08:00 (or when KRIS first runs after that) KRIS shows today's reminders,
 overdue and due-today to-dos. Change the time with `KRIS_BRIEFING_TIME=07:30` in `.env`, or turn it off
-with `KRIS_BRIEFING_TIME=off`. The web app also shows it whenever you open a fresh session.
+with `KRIS_BRIEFING_TIME=off`. Type `/today` to see it again any time.
+
+### 5a. Memory that lasts
+
+Every finished conversation turn is saved locally in `data/kris_memory.db`.
+- The web app shows your recent conversation (last 25 turns, with day labels) even after a restart.
+- After a restart Kris also picks up the last few turns as context, if they are from the last 6 hours.
+- Ask "what did I tell you about my car?" and Kris searches earlier conversations.
+- `/forget` deletes all saved conversations (it asks you to type `/forget confirm` first);
+  notes, to-dos and reminders are kept.
+- `/backup [folder]` writes one zip file with your chats, notes, to-dos, reminders and uploads
+  (default folder: `data/backups`). The zip is not encrypted, so keep it somewhere private.
 
 Everything is stored locally in `data/kris_personal.db`.
 
