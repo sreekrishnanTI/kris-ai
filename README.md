@@ -295,6 +295,31 @@ KRIS was closed are shown at the next start. Everything is stored locally in `da
 `ollama show <model>`; look for `tools` under Capabilities). `qwen3.5:2b-q4_K_M` works and fits a 4 GB GPU.
 `dolphin-llama3:8b` has no tool support: it can chat, but it cannot save anything, so use the slash commands with it.
 
+### 5b. Documents (read-only)
+
+Let Kris read PDF, Word (.docx) and text files in folders you choose, then ask about them:
+
+```text
+/allow D:\Documents          allow a folder (only you can do this; the AI cannot add folders)
+/folders   /docs [name]   /disallow D:\Documents
+summarise my rental agreement
+which document mentions insurance?
+```
+
+Kris never writes, moves or deletes files. Paths are fully resolved and must stay inside an allowed
+folder (no `..`, no links pointing elsewhere), files that look like secrets (`.env`, keys, password
+files) are never read, and document tools are only enabled with local models (Ollama), so file
+contents never leave this PC. Scanned PDFs without a text layer can't be read yet.
+
+### 5c. Upload a file or photo
+
+In the web page, click **📎** next to the message box (or drag a file onto the chat, or paste a
+screenshot with Ctrl+V), then ask about it, or just press Send to get a summary. Works with PDF,
+Word, text files and photos of pages (JPG, PNG, WEBP...). Photos and scanned PDFs are read by the
+local vision model (`AI_TOOL_MODEL`, e.g. qwen3.5) on this PC, about 10-30 s per page; it can make
+mistakes on handwriting or blurry photos, so check important numbers. Uploads are kept in
+`data/uploads` (never committed); delete files there whenever you like.
+
 ### 6. Running Automated Tests
 Run the entire 367-test suite (completely offline, zero API keys required):
 

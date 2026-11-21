@@ -152,6 +152,33 @@ class CLI:
                 else:
                     ok = store.cancel_reminder(int(arg))
                     out(f"\nCancelled reminder [{arg}].\n" if ok else f"\nNo pending reminder with id {arg}.\n")
+            elif cmd in {"/allow", "/disallow", "/folders", "/docs"}:
+                from app.personal import DocumentLibrary, normalize_folder
+                from app.personal.documents import describe_folders, short_path
+
+                library = DocumentLibrary(store)
+                if cmd == "/allow":
+                    folder = normalize_folder(arg)
+                    store.add_folder(str(folder))
+                    count = sum(1 for _ in library.iter_documents())
+                    out(f"\nKris may now read documents in {folder} (read-only). Documents found: {count}.\n")
+                elif cmd == "/disallow":
+                    if not arg:
+                        out("\nUsage: /disallow <folder>\n" + describe_folders(library) + "\n")
+                    else:
+                        target = arg.strip('" ')
+                        removed = store.remove_folder(target) or store.remove_folder(str(os.path.realpath(target)))
+                        out("\nRemoved.\n" if removed else "\nThat folder was not on the list.\n")
+                elif cmd == "/folders":
+                    out("\n" + describe_folders(library) + "\n")
+                else:
+                    roots = library.allowed_roots()
+                    if not roots:
+                        out("\n" + describe_folders(library) + "\n")
+                    else:
+                        docs = library.list_documents(arg, limit=60)
+                        lines = [f"  {short_path(d.path, roots)}  ({d.size_kb} KB)" for d in docs] or ["  (none)"]
+                        out("\nDOCUMENTS" + (f" matching '{arg}'" if arg else "") + ":\n" + "\n".join(lines) + "\n")
             elif cmd == "/today":
                 import datetime as dt
 
@@ -344,6 +371,13 @@ class CLI:
             "  /reminders                - List upcoming reminders",
             "  /cancel <id>              - Cancel a reminder",
             "",
+            "DOCUMENTS (read-only, only folders you allow):",
+            "  /allow <folder>           - Let Kris read PDF, Word and text files in a folder",
+            "  /folders                  - Show allowed folders",
+            "  /disallow <folder>        - Remove a folder from the list",
+            "  /docs [name]              - List documents Kris can read",
+            "  Then ask e.g. 'summarise my rental agreement' or 'which document mentions insurance?'",
+            "",
             "PLANNING COMMANDS:",
             "  /plan <task description>  - Create and preview a new development plan",
             "  /plans                    - List all active plans and their statuses",
@@ -406,7 +440,8 @@ class CLI:
             self._output_fn("\n" + self.format_help_display() + "\n")
             return True
 
-        if cmd in {"/note", "/notes", "/todo", "/todos", "/done", "/remind", "/reminders", "/cancel", "/today"}:
+        if cmd in {"/note", "/notes", "/todo", "/todos", "/done", "/remind", "/reminders", "/cancel", "/today",
+                   "/allow", "/disallow", "/folders", "/docs"}:
             return self._handle_personal_command(cmd, arg)
 
         elif cmd == "/status":

@@ -11,6 +11,7 @@ from typing import Any, Optional
 
 from app.core.config import Settings, get_settings
 from app.providers.base import (
+    MAX_GENERATED_MESSAGE_LENGTH,
     InvalidRequestError,
     Message,
     MessageRole,
@@ -86,7 +87,11 @@ class ShortTermMemory:
                 f"Expected Message instance, got {type(message).__name__}."
             )
 
-        max_len = self._settings.max_input_length
+        max_len = (
+            self._settings.max_input_length
+            if message.role == MessageRole.USER
+            else MAX_GENERATED_MESSAGE_LENGTH
+        )
         if len(message.content) > max_len:
             raise InvalidRequestError(
                 f"Message content ({len(message.content)} chars) exceeds maximum allowed length ({max_len} chars)."

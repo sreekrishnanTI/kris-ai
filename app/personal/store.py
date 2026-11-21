@@ -38,6 +38,10 @@ CREATE TABLE IF NOT EXISTS reminders (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_reminders_due ON reminders(status, due_at);
+CREATE TABLE IF NOT EXISTS allowed_folders (
+    path TEXT PRIMARY KEY,
+    added_at TEXT NOT NULL
+);
 """
 
 
@@ -195,6 +199,25 @@ class PersonalStore:
                 "UPDATE reminders SET status = 'fired' WHERE id = ?", [(r["id"],) for r in rows]
             )
         return [Reminder(r["id"], r["text"], r["due_at"], "fired") for r in rows]
+
+
+    # ---- Document folders (changed only by the human, never by a tool) -----
+    def add_folder(self, path: str) -> str:
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT OR IGNORE INTO allowed_folders(path, added_at) VALUES (?, ?)", (path, _now())
+            )
+        return path
+
+    def remove_folder(self, path: str) -> bool:
+        with self._lock, self._conn:
+            cur = self._conn.execute("DELETE FROM allowed_folders WHERE lower(path) = lower(?)", (path,))
+        return cur.rowcount > 0
+
+    def list_folders(self) -> list[str]:
+        with self._lock:
+            rows = self._conn.execute("SELECT path FROM allowed_folders ORDER BY added_at").fetchall()
+        return [r["path"] for r in rows]
 
 
 def _escape_like(value: str) -> str:

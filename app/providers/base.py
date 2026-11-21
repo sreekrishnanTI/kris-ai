@@ -14,6 +14,11 @@ from typing import Any, Optional
 from app.core.config import Settings, get_settings
 
 
+# MAX_INPUT_LENGTH bounds what the user types; tool results and model replies are produced by
+# the application itself (e.g. a document excerpt) and get this larger, still bounded, cap.
+MAX_GENERATED_MESSAGE_LENGTH = 16_000
+
+
 class MessageRole(str, Enum):
     """Standardized roles for conversation participants."""
     SYSTEM = "system"
@@ -255,9 +260,10 @@ class AIProvider(ABC):
                 raise InvalidRequestError(
                     f"Item at index {idx} is not a Message instance (got {type(msg).__name__})."
                 )
-            if msg.role != MessageRole.SYSTEM and len(msg.content) > max_length:
+            limit = max_length if msg.role == MessageRole.USER else MAX_GENERATED_MESSAGE_LENGTH
+            if msg.role != MessageRole.SYSTEM and len(msg.content) > limit:
                 raise InvalidRequestError(
-                    f"Message at index {idx} exceeds maximum input length of {max_length} characters "
+                    f"Message at index {idx} exceeds maximum input length of {limit} characters "
                     f"({len(msg.content)} characters)."
                 )
 

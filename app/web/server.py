@@ -26,16 +26,20 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Optional
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from app.core.logging import get_logger
 from app.providers.base import MessageRole
+from app.web.uploads import MAX_UPLOAD_BYTES, UploadError, resolve_attachment, save_upload
 
 logger = get_logger("web")
 
 MAX_BODY_BYTES = 16 * 1024
 PAGE_PATH = Path(__file__).with_name("page.html")
 TOKEN_PLACEHOLDER = "__KRIS_TOKEN__"
+# Appended to the user's message so the model knows which uploaded file to read
+ATTACHMENT_HINT = "\n\n[Attached file: {path} - read it with read_document]"
+_ATTACHMENT_HINT_RE = re.compile(r"\n\n\[Attached file: (.+?) - read it with read_document\]$")
 
 _SECURITY_HEADERS = {
     "Content-Security-Policy": (
@@ -56,9 +60,11 @@ _ROUTE_REMINDER_CANCEL = re.compile(r"^/api/reminders/(\d{1,9})/cancel$")
 class KrisWebApp:
     """Application logic behind the HTTP layer (kept separate so it is easy to test)."""
 
-    def __init__(self, agent: Any, store: Any, token: Optional[str] = None) -> None:
+    def __init__(self, agent: Any, store: Any, token: Optional[str] = None,
+                 uploads_dir: Optional[Path] = None) -> None:
         self.agent = agent
         self.store = store
+        self.uploads_dir = uploads_dir
         self.token = token or secrets.token_urlsafe(32)
         self._agent_lock = threading.Lock()  # the Agent is not thread-safe; one turn at a time
         self._notify_lock = threading.Lock()
@@ -81,8 +87,23 @@ class KrisWebApp:
             return {"latest": self._notify_seq, "items": items}
 
     # ---- Chat ---------------------------------------------------------------
-    def chat(self, message: str) -> dict[str, Any]:
+    def upload(self, filename: str, data: bytes) -> dict[str, Any]:
+        if self.uploads_dir is None:
+            return {"ok": False, "error": "Uploads are not available in this session."}
+        try:
+            stored = save_upload(self.uploads_dir, filename, data)
+        except UploadError as exc:
+            return {"ok": False, "error": str(exc)}
+        return {"ok": True, "attachment": stored.name}
+
+    def chat(self, message: str, attachment: Optional[str] = None) -> dict[str, Any]:
         text = message.strip()
+        if attachment:
+            try:
+                path = resolve_attachment(self.uploads_dir, attachment)
+            except UploadError as exc:
+                return {"ok": False, "error": str(exc)}
+            text = (text or "Please read this file and summarise it.") + ATTACHMENT_HINT.format(path=path.name)
         if not text:
             return {"ok": False, "error": "Message is empty."}
 
@@ -112,11 +133,16 @@ class KrisWebApp:
         """User and assistant turns from the current session (tool payloads are not shown)."""
         with self._agent_lock:
             messages = self.agent.memory.get_messages()
-        return [
-            {"role": m.role.value, "content": m.content}
-            for m in messages
-            if m.role in (MessageRole.USER, MessageRole.ASSISTANT) and m.content
-        ]
+        shown = []
+        for m in messages:
+            if m.role not in (MessageRole.USER, MessageRole.ASSISTANT) or not m.content:
+                continue
+            content = m.content
+            match = _ATTACHMENT_HINT_RE.search(content)
+            if match:  # show the attachment as a short label, not the internal hint
+                content = content[: match.start()] + f"\n[attached: {Path(match.group(1)).name}]"
+            shown.append({"role": m.role.value, "content": content})
+        return shown
 
     # ---- Today panel ----------------------------------------------------------
     def today(self) -> dict[str, Any]:
@@ -206,6 +232,25 @@ def make_handler(app: KrisWebApp, port: int) -> type[BaseHTTPRequestHandler]:
                 return None
             return data
 
+        def _handle_upload(self) -> None:
+            if self.headers.get("Content-Type", "") != "application/octet-stream":
+                self._json(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, {"error": "Raw file body required."})
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                length = -1
+            if not 0 < length <= MAX_UPLOAD_BYTES:
+                self._json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "Files must be under 30 MB."})
+                return
+            filename = unquote(self.headers.get("X-Filename", ""))[:200]
+            data = self.rfile.read(length)
+            try:
+                self._json(HTTPStatus.OK, app.upload(filename, data))
+            except Exception as exc:
+                logger.exception("Upload failed: %s", type(exc).__name__)
+                self._json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": "Upload failed."})
+
         # ---- routes -------------------------------------------------------------
         def do_GET(self) -> None:  # noqa: N802 (stdlib naming)
             url = urlsplit(self.path)
@@ -240,6 +285,9 @@ def make_handler(app: KrisWebApp, port: int) -> type[BaseHTTPRequestHandler]:
             path = urlsplit(self.path).path
             if not self._guard(require_token=True):
                 return
+            if path == "/api/upload":
+                self._handle_upload()
+                return
             data = self._read_json()
             if data is None:
                 return
@@ -249,7 +297,11 @@ def make_handler(app: KrisWebApp, port: int) -> type[BaseHTTPRequestHandler]:
                     if not isinstance(message, str):
                         self._json(HTTPStatus.BAD_REQUEST, {"error": "'message' must be a string."})
                         return
-                    self._json(HTTPStatus.OK, app.chat(message))
+                    attachment = data.get("attachment")
+                    if attachment is not None and not isinstance(attachment, str):
+                        self._json(HTTPStatus.BAD_REQUEST, {"error": "'attachment' must be a string."})
+                        return
+                    self._json(HTTPStatus.OK, app.chat(message, attachment))
                 elif match := _ROUTE_TODO_DONE.match(path):
                     self._json(HTTPStatus.OK, app.complete_todo(int(match.group(1))))
                 elif match := _ROUTE_REMINDER_CANCEL.match(path):

@@ -58,7 +58,19 @@
           padding: 6px 12px; font: inherit; font-size: 13px; cursor: pointer; }
   .chip:hover { border-color: var(--accent); }
 
-  form { display: flex; gap: 10px; padding: 12px 20px 18px; }
+  .composer { padding: 0 20px 18px; }
+  form { display: flex; gap: 10px; }
+  button.attach { flex: none; width: 46px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface);
+                  color: var(--muted); font-size: 20px; cursor: pointer; }
+  button.attach:hover { color: var(--accent); border-color: var(--accent); }
+  .attachment { display: none; align-items: center; gap: 8px; margin: 0 0 8px; padding: 6px 8px 6px 12px; width: fit-content;
+                max-width: 100%; background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px; font-size: 13px; }
+  .attachment.show { display: inline-flex; }
+  .attachment .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .attachment.busy .name { color: var(--muted); }
+  .attachment button { border: 0; background: none; color: var(--muted); cursor: pointer; font-size: 16px; padding: 0 4px; }
+  .attachment button:hover { color: var(--danger); }
+  .chat.dragging { outline: 2px dashed var(--accent); outline-offset: -10px; }
   textarea { flex: 1; resize: none; max-height: 160px; min-height: 46px; padding: 12px 14px; font: inherit;
              color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
   textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
@@ -93,7 +105,7 @@
     .hint { display: none; }
     header { padding: 10px 16px; }
     #log { padding: 16px; }
-    form { padding: 10px 16px 14px; }
+    .composer { padding: 0 16px 14px; }
     header .date { display: none; }
   }
 </style>
@@ -108,10 +120,18 @@
 <main>
   <div class="chat">
     <div id="log" aria-live="polite"></div>
-    <form id="form">
-      <textarea id="input" rows="1" placeholder="Message Kris…" title="Enter to send, Shift+Enter for a new line" autofocus></textarea>
-      <button class="send" id="send" type="submit">Send</button>
-    </form>
+    <div class="composer">
+      <div class="attachment" id="attachment">
+        <span class="name" id="attachName"></span>
+        <button type="button" id="attachClear" title="Remove file" aria-label="Remove file">×</button>
+      </div>
+      <form id="form">
+        <button class="attach" id="attachBtn" type="button" title="Attach a PDF, Word file or photo (or drag it here / paste an image)" aria-label="Attach file">📎</button>
+        <input type="file" id="fileInput" hidden accept=".pdf,.docx,.txt,.md,.csv,.json,.log,image/png,image/jpeg,image/webp,image/gif,image/bmp,image/tiff">
+        <textarea id="input" rows="1" placeholder="Message Kris…" title="Enter to send, Shift+Enter for a new line" autofocus></textarea>
+        <button class="send" id="send" type="submit">Send</button>
+      </form>
+    </div>
   </div>
   <aside>
     <section>
@@ -124,6 +144,8 @@
     </section>
     <p class="hint">
       Try <code>remind me to stretch in 45 minutes</code> or <code>/remind Call mom @ tomorrow 6pm</code>.
+      Attach a PDF, Word file or photo of a page with 📎 (or drag / paste it) and ask about it.
+      To let Kris read a whole folder: <code>/allow D:\Documents</code>.
       Type <code>/help</code> for all commands. Everything stays on this PC.
     </p>
   </aside>
@@ -206,19 +228,79 @@ function showEmpty() {
   log.appendChild(box);
 }
 
+/* ---- Attachments: one file per message, uploaded first, then referenced by its stored name ---- */
+let attachment = null;      // { stored, display } once uploaded
+let uploading = false;
+const attachBox = $("attachment"), attachName = $("attachName"), fileInput = $("fileInput");
+
+function showAttachment(label, busyState) {
+  attachName.textContent = label;
+  attachBox.classList.add("show");
+  attachBox.classList.toggle("busy", !!busyState);
+}
+function clearAttachment() {
+  attachment = null;
+  attachBox.classList.remove("show", "busy");
+  fileInput.value = "";
+}
+
+async function uploadFile(file) {
+  if (!file || uploading) return;
+  if (file.size > 30 * 1024 * 1024) { addMessage("error", "Files must be under 30 MB."); return; }
+  const display = file.name || "pasted-image.png";
+  uploading = true;
+  showAttachment("Uploading " + display + "…", true);
+  try {
+    const res = await fetch("/api/upload", {
+      method: "POST",
+      headers: { "X-Kris-Token": TOKEN, "Content-Type": "application/octet-stream", "X-Filename": encodeURIComponent(display) },
+      body: file,
+    });
+    const r = await res.json().catch(() => ({ ok: false, error: res.statusText }));
+    if (!r.ok) { clearAttachment(); addMessage("error", r.error || "Upload failed."); return; }
+    attachment = { stored: r.attachment, display };
+    showAttachment((file.type.startsWith("image/") ? "🖼️ " : "📄 ") + display, false);
+    input.placeholder = "Ask about this file… (or just press Send to summarise it)";
+    input.focus();
+  } catch (e) {
+    clearAttachment();
+    addMessage("error", "Upload failed: " + e.message);
+  } finally {
+    uploading = false;
+  }
+}
+
+$("attachBtn").onclick = () => fileInput.click();
+$("attachClear").onclick = () => { clearAttachment(); input.placeholder = "Message Kris…"; };
+fileInput.onchange = () => uploadFile(fileInput.files[0]);
+input.addEventListener("paste", (e) => {
+  const item = [...(e.clipboardData?.items || [])].find((i) => i.kind === "file");
+  if (item) { e.preventDefault(); uploadFile(item.getAsFile()); }
+});
+const chatArea = document.querySelector(".chat");
+chatArea.addEventListener("dragover", (e) => { e.preventDefault(); chatArea.classList.add("dragging"); });
+chatArea.addEventListener("dragleave", (e) => { if (!chatArea.contains(e.relatedTarget)) chatArea.classList.remove("dragging"); });
+chatArea.addEventListener("drop", (e) => {
+  e.preventDefault();
+  chatArea.classList.remove("dragging");
+  if (e.dataTransfer.files.length) uploadFile(e.dataTransfer.files[0]);
+});
+
 async function send() {
   const text = input.value.trim();
-  if (!text || busy) return;
+  if ((!text && !attachment) || busy || uploading) return;
   busy = true; sendBtn.disabled = true;
+  const sent = attachment;
   input.value = ""; autosize();
-  addMessage("user", text);
+  clearAttachment(); input.placeholder = "Message Kris…";
+  addMessage("user", (text || "Summarise this file.") + (sent ? "\n[attached: " + sent.display + "]" : ""));
   const thinking = document.createElement("div");
   thinking.className = "thinking";
-  thinking.textContent = "Kris is thinking";
+  thinking.textContent = sent ? "Kris is reading the file" : "Kris is thinking";
   log.appendChild(thinking);
   log.scrollTop = log.scrollHeight;
   try {
-    const r = await api("/api/chat", { message: text });
+    const r = await api("/api/chat", sent ? { message: text, attachment: sent.stored } : { message: text });
     if (r.ok) addMessage(r.model === "command" ? "assistant command" : "assistant", r.reply, shortModel(r.model));
     else addMessage("error", r.error);
   } catch (e) {

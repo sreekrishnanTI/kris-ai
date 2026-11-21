@@ -34,6 +34,9 @@ logger = get_logger("provider.ollama")
 DEFAULT_OLLAMA_BASE_URL = "http://localhost:11434"
 DEFAULT_OLLAMA_MODEL = "llama3.2"
 DEFAULT_TIMEOUT_SECONDS = 60.0
+# Ollama defaults to a 4096-token context on small GPUs; reading a multi-part document
+# overflows that and the model runs out of room before answering.
+CONTEXT_TOKENS = 8192
 
 # Bounded conservative retry policy for transient server errors
 MAX_REQUEST_ATTEMPTS = 2
@@ -133,6 +136,7 @@ class OllamaProvider(AIProvider):
             "model": self.model,
             "messages": formatted_messages,
             "stream": False,
+            "options": {"num_ctx": CONTEXT_TOKENS},
         }
         if ollama_tools:
             payload["tools"] = ollama_tools

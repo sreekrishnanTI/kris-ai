@@ -46,7 +46,7 @@ def main() -> None:
     from app.web.server import KrisWebApp, create_server
 
     agent = create_agent()
-    app = KrisWebApp(agent=agent, store=agent.personal_store)
+    app = KrisWebApp(agent=agent, store=agent.personal_store, uploads_dir=agent.uploads_dir)
 
     def on_due(reminder) -> None:
         app.push_notification(reminder)

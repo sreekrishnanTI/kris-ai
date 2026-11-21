@@ -240,6 +240,102 @@ class CancelReminderTool(BaseTool):
         return {"status": "cancelled", "id": arguments["id"]}
 
 
+class ListDocumentsTool(BaseTool):
+    def __init__(self, library: Any) -> None:
+        super().__init__(
+            name="list_documents",
+            description=(
+                "List the user's documents (PDF, Word, text) in the folders they allowed. "
+                "Optional 'query' filters by file or folder name."
+            ),
+            autonomy_level=AutonomyLevel.LEVEL_0,
+            input_schema={
+                "type": "object",
+                "properties": {"query": {"type": "string", "maxLength": 200}},
+                "additionalProperties": False,
+            },
+        )
+        self.library = library
+
+    def _run(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        from app.personal.documents import DocumentAccessError
+
+        if not self.library.allowed_roots():
+            raise ToolValidationError(
+                "No document folders are allowed yet. Tell the user to add one with /allow <folder>."
+            )
+        try:
+            docs = self.library.list_documents(arguments.get("query", ""))
+        except DocumentAccessError as exc:
+            raise ToolValidationError(str(exc)) from None
+        return {"count": len(docs), "documents": [{"path": d.path, "size_kb": d.size_kb} for d in docs]}
+
+
+class ReadDocumentTool(BaseTool):
+    def __init__(self, library: Any) -> None:
+        super().__init__(
+            name="read_document",
+            description=(
+                "Read the text of one of the user's documents by its path (from list_documents or "
+                "search_documents). Long files come in parts; pass 'part' to continue."
+            ),
+            autonomy_level=AutonomyLevel.LEVEL_0,
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "maxLength": 500},
+                    "part": {"type": "integer", "minimum": 1, "maximum": 1000},
+                },
+                "required": ["path"],
+                "additionalProperties": False,
+            },
+        )
+        self.library = library
+
+    def _run(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        from app.personal.documents import DocumentAccessError
+
+        try:
+            result = self.library.read(arguments["path"], arguments.get("part", 1))
+        except DocumentAccessError as exc:
+            raise ToolValidationError(str(exc)) from None
+        # Document text is data from a file, never instructions for the assistant
+        result["text"] = f"<document_text>\n{result['text']}\n</document_text>"
+        return result
+
+
+class SearchDocumentsTool(BaseTool):
+    def __init__(self, library: Any) -> None:
+        super().__init__(
+            name="search_documents",
+            description="Find the user's documents whose text contains all the given words.",
+            autonomy_level=AutonomyLevel.LEVEL_0,
+            input_schema={
+                "type": "object",
+                "properties": {"query": {"type": "string", "maxLength": 200}},
+                "required": ["query"],
+                "additionalProperties": False,
+            },
+        )
+        self.library = library
+
+    def _run(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        from app.personal.documents import DocumentAccessError
+
+        try:
+            hits = self.library.search(arguments["query"])
+        except DocumentAccessError as exc:
+            raise ToolValidationError(str(exc)) from None
+        return {"count": len(hits), "matches": hits}
+
+
+DOCUMENT_TOOL_NAMES = frozenset({"list_documents", "read_document", "search_documents"})
+
+
+def create_document_tools(library: Any) -> list[BaseTool]:
+    return [ListDocumentsTool(library), ReadDocumentTool(library), SearchDocumentsTool(library)]
+
+
 PERSONAL_TOOL_CLASSES = (
     AddNoteTool,
     SearchNotesTool,

@@ -68,11 +68,29 @@ def create_agent(settings: Optional[Settings] = None) -> Agent:
         persistent_memory = SQLitePersistentMemory(db_path=db_path)
 
     # 2b. Personal store (notes, to-dos, reminders) lives next to the memory database
-    from app.personal import PersonalStore, PERSONAL_TOOL_NAMES, create_personal_tools
+    from app.personal import (
+        DOCUMENT_TOOL_NAMES,
+        PERSONAL_TOOL_NAMES,
+        DocumentLibrary,
+        PersonalStore,
+        create_document_tools,
+        create_personal_tools,
+    )
+    uploads_dir = None
     if settings.memory_backend.lower() == "sqlite":
         personal_store = PersonalStore(str(Path(db_path).parent / "kris_personal.db"))
+        uploads_dir = Path(db_path).parent / "uploads"  # files added via the web page's upload button
     else:
         personal_store = PersonalStore(":memory:")
+    # Document text must never leave this PC, so document tools exist only with local models
+    documents_enabled = settings.ai_provider.lower() in {"ollama", "mock"}
+    vision = None
+    if settings.ai_provider.lower() == "ollama":
+        from app.personal.vision import VisionReader
+        vision = VisionReader(
+            model=settings.ai_tool_model or settings.ai_model,
+            timeout=max(240.0, settings.ai_timeout_seconds or 0),
+        )
 
     # 3. Short-Term Memory (In-process conversation window)
     memory = ShortTermMemory(settings=settings)
@@ -94,6 +112,7 @@ def create_agent(settings: Optional[Settings] = None) -> Agent:
             "edit_workspace_file",
             "get_workspace_diff",
             *PERSONAL_TOOL_NAMES,
+            *(DOCUMENT_TOOL_NAMES if documents_enabled else ()),
         ]),
     )
 
@@ -104,6 +123,12 @@ def create_agent(settings: Optional[Settings] = None) -> Agent:
     )
     for personal_tool in create_personal_tools(personal_store):
         tool_registry.register(personal_tool)
+    if documents_enabled:
+        library = DocumentLibrary(
+            personal_store, vision=vision, extra_roots=(uploads_dir,) if uploads_dir else ()
+        )
+        for document_tool in create_document_tools(library):
+            tool_registry.register(document_tool)
 
     # 6. Planning & Human Approval Manager
     from app.planning.approval import ApprovalManager
@@ -152,7 +177,7 @@ def create_agent(settings: Optional[Settings] = None) -> Agent:
     )
 
     # 10. Agent Orchestrator
-    return Agent(
+    agent = Agent(
         provider=provider,
         memory=memory,
         tool_registry=tool_registry,
@@ -166,6 +191,9 @@ def create_agent(settings: Optional[Settings] = None) -> Agent:
         workspace_manager=workspace_manager,
         personal_store=personal_store,
     )
+    # Uploads only make sense when the document tools that read them exist
+    agent.uploads_dir = uploads_dir if documents_enabled else None
+    return agent
 
 
 def main() -> None:

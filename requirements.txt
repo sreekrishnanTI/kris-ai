@@ -3,3 +3,9 @@ python-dotenv>=1.0.0
 
 # Git repository isolation abstraction
 gitpython>=3.1.40
+
+# Reading PDF documents (v0.4 document tools)
+pypdf==7.1.1
+
+# Photos / scanned pages: decode, shrink and strip metadata before the local vision model reads them
+pillow==12.0.0
