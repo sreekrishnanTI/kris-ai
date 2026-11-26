@@ -255,6 +255,57 @@ class CLI:
             out(f"\n{exc}\n")
         return True
 
+    def _handle_research_command(self, cmd: str, arg: str) -> bool:
+        """/sources [id] and /research_history: show what Research Mode looked at (no model, no network)."""
+        import sqlite3
+
+        out = self._output_fn
+        store = getattr(getattr(self._agent, "research_ledger", None), "store", None)
+        if store is None:
+            out("\nResearch Mode is off, so there are no saved sources. To turn it on, add "
+                "KRIS_RESEARCH_ENABLED=true to the .env file and restart Kris.\n")
+            return True
+
+        def when(iso: Optional[str]) -> str:
+            return (iso or "").replace("T", " ")[:16]
+
+        try:
+            if cmd == "/sources":
+                if arg:
+                    if not arg.lstrip("#").isdigit():
+                        out("\nUsage: /sources [research id]  (see /research_history for the ids)\n")
+                        return True
+                    session = store.get_session(int(arg.lstrip("#")))
+                    if session is None:
+                        out(f"\nNo research session #{arg.lstrip('#')}. See /research_history.\n")
+                        return True
+                else:
+                    session = store.last_session()
+                    if session is None:
+                        out("\nNo research answers yet. Ask Kris something that needs a search first.\n")
+                        return True
+                from app.research.citations import format_source_line
+
+                lines = [f"Sources for research #{session.id} ({when(session.started_at)}, {session.status}):",
+                         f"  Question: {session.question[:200]}"]
+                lines += ["  " + format_source_line(src).replace("\n", "\n  ")
+                          for src in store.sources(session.id)] or ["  (none)"]
+                out("\n" + "\n".join(lines) + "\n")
+            else:
+                sessions = store.recent_sessions(15)
+                if not sessions:
+                    out("\nNo research sessions yet.\n")
+                    return True
+                lines = ["Recent research (newest first). Use /sources <id> to see the sources:"]
+                for session in sessions:
+                    question = session.question if len(session.question) <= 70 else session.question[:69] + "..."
+                    lines.append(f"  #{session.id}  {when(session.started_at)}  {session.status:<7} "
+                                 f"{session.source_count:>2} sources  {question}")
+                out("\n" + "\n".join(lines) + "\n")
+        except sqlite3.Error as exc:
+            out(f"\nCould not read the research database: {exc}\n")
+        return True
+
     @property
     def agent(self) -> Agent:
         """Read-only access to the orchestrated Agent instance."""
@@ -448,6 +499,12 @@ class CLI:
             "  /docs [name]              - List documents Kris can read",
             "  Then ask e.g. 'summarise my rental agreement' or 'which document mentions insurance?'",
             "",
+            "RESEARCH (when KRIS_RESEARCH_ENABLED=true):",
+            "  Ask e.g. 'find research papers on ...' - answers cite sources as [1], [2] with links",
+            "  /research <question>      - Deep research: plans searches, reads sources, cited answer",
+            "  /sources [id]             - Sources of the last research answer (or of research #id)",
+            "  /research_history         - Recent research questions and their ids",
+            "",
             "PLANNING COMMANDS:",
             "  /plan <task description>  - Create and preview a new development plan",
             "  /plans                    - List all active plans and their statuses",
@@ -513,6 +570,20 @@ class CLI:
         if cmd in {"/note", "/notes", "/delnote", "/todo", "/todos", "/done", "/deltodo", "/remind", "/reminders",
                    "/cancel", "/snooze", "/today", "/pc", "/allow", "/disallow", "/folders", "/docs", "/backup", "/forget"}:
             return self._handle_personal_command(cmd, arg)
+
+        elif cmd in {"/sources", "/research_history"}:
+            return self._handle_research_command(cmd, arg)
+
+        elif cmd == "/research":
+            if not arg:
+                self._output_fn("\nUsage: /research <question>   e.g. /research how do solid-state batteries work\n")
+                return True
+            response = self._agent.run_research(arg, progress=lambda line: self._output_fn(f"  ... {line}"))
+            if response.success:
+                self._output_fn("\n" + response.content + "\n")
+            else:
+                self._output_fn(f"\n{response.error}\n")
+            return True
 
         elif cmd == "/status":
             try:

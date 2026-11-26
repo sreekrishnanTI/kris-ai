@@ -96,6 +96,10 @@ def create_agent(settings: Optional[Settings] = None) -> Agent:
             timeout=max(240.0, settings.ai_timeout_seconds or 0),
         )
 
+    # Research tools read the public internet, so they are off unless KRIS_RESEARCH_ENABLED=true
+    from app.research import RESEARCH_TOOL_NAMES, create_research_tools, research_enabled
+    research_on = research_enabled()
+
     # 3. Short-Term Memory (In-process conversation window)
     memory = ShortTermMemory(settings=settings)
 
@@ -118,6 +122,7 @@ def create_agent(settings: Optional[Settings] = None) -> Agent:
             *PERSONAL_TOOL_NAMES,
             *(DOCUMENT_TOOL_NAMES if documents_enabled else ()),
             *(PC_TOOL_NAMES if pc_enabled else ()),
+            *(RESEARCH_TOOL_NAMES if research_on else ()),
         ]),
     )
 
@@ -141,6 +146,17 @@ def create_agent(settings: Optional[Settings] = None) -> Agent:
     if pc_enabled:
         for pc_tool in create_pc_tools():
             tool_registry.register(pc_tool)
+    research_ledger = None
+    if research_on:
+        # Every source a research tool returns is numbered for its turn and saved in data/kris_research.db
+        from app.research import ResearchStore, SourceLedger
+        if settings.memory_backend.lower() == "sqlite":
+            research_store = ResearchStore(str(Path(db_path).parent / "kris_research.db"))
+        else:
+            research_store = ResearchStore(":memory:")
+        research_ledger = SourceLedger(research_store)
+        for research_tool in create_research_tools(ledger=research_ledger):
+            tool_registry.register(research_tool)
 
     # 6. Planning & Human Approval Manager
     from app.planning.approval import ApprovalManager
@@ -202,6 +218,7 @@ def create_agent(settings: Optional[Settings] = None) -> Agent:
         orchestrator=orchestrator,
         workspace_manager=workspace_manager,
         personal_store=personal_store,
+        research_ledger=research_ledger,
     )
     # Pick up recent conversation from before a restart
     from app.memory.conversations import restore_context
@@ -211,6 +228,18 @@ def create_agent(settings: Optional[Settings] = None) -> Agent:
         reminder_tool = tool_registry.get(name)
         if reminder_tool is not None:
             reminder_tool.user_message = lambda: agent.current_input
+    # /research <question>: a bounded, Python-driven research pipeline that uses only the research tools
+    if research_ledger is not None:
+        import os
+
+        from app.research.orchestrator import ResearchLimits, ResearchOrchestrator, research_provider
+        agent.research_orchestrator = ResearchOrchestrator(
+            registry=tool_registry,
+            scope=scope,
+            ledger=research_ledger,
+            provider=research_provider(provider, os.getenv("KRIS_RESEARCH_MODEL", "").strip()),
+            limits=ResearchLimits.from_env(),
+        )
     # Uploads only make sense when the document tools that read them exist
     agent.uploads_dir = uploads_dir if documents_enabled else None
     return agent

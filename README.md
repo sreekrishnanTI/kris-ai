@@ -334,6 +334,37 @@ Ask in plain words, e.g. *"How much battery do I have?"*, *"Is my C drive almost
 - These tools exist only with local models (Ollama), so file names never leave the PC.
   Asked from the phone, apps and files open on the PC screen.
 
+### 5g. Research Mode: read pages and search (off by default)
+
+Add `KRIS_RESEARCH_ENABLED=true` to `.env` and restart Kris. Then paste a link, e.g.
+*"Summarise https://en.wikipedia.org/wiki/Kochi_Metro"*. Long pages are read in parts.
+
+- Only public `https://` pages, plain text and PDFs (up to 2 MB, 15 s per request, at most 3 redirects).
+- Addresses on this PC or your home network (localhost, 192.168.x.x, 10.x.x.x, ...) are always refused,
+  including after redirects, so a link can never reach Kris itself, Ollama or your router.
+- Web text is treated as information, never as instructions. After Kris reads a page, only read-only tools can
+  run for the rest of that message, so a page that says "add a reminder" or "open an app" cannot make it happen.
+- **Search (Step 2):** Kris can also search **Wikipedia** (ask for Malayalam and it uses ml.wikipedia.org),
+  **research papers** (OpenAlex + arXiv; arXiv preprints are marked as not peer-reviewed, retracted papers are flagged)
+  and **PubMed**. No keys needed. Results come numbered with links so answers can cite them.
+- **Web search (optional):** set `KRIS_SEARCH_BACKEND=searxng` with `KRIS_SEARXNG_URL` (your own SearXNG server with
+  JSON output enabled), or `KRIS_SEARCH_BACKEND=brave` with `KRIS_SEARCH_API_KEY`.
+- **Cited answers (Step 3):** when Kris used search or web results, facts in the answer carry numbers like `[1]`, `[2]`,
+  and the answer ends with a **Sources:** list (number, title, site and year, link). Kris writes that list itself
+  from what the tools really returned, so the links are exact. A Python check makes sure every `[n]` matches a real
+  source; if not, Kris asks the model once more, and if it is still wrong the answer comes with a short warning.
+  Ordinary chat without research is never forced to have citations.
+- Every source is saved in `data/kris_research.db` (sessions, sources, notes). Commands, in the terminal and the web chat:
+  - `/sources` – the sources of the last research answer (`/sources 12` for research #12)
+  - `/research_history` – recent research questions with their ids
+- **Deep research (Step 4):** `/research <question>` (terminal and web chat), e.g.
+  `/research how do solid-state batteries work`. Kris plans a few searches, picks the best sources, reads them,
+  takes short notes and writes an answer with **Answer**, **Where sources disagree**, **What I could not find**,
+  a **Confidence** line (high / medium / low) and the Sources list. Progress lines show while it works.
+  The steps and limits are fixed in Python (8 searches, 5 pages, 180 seconds by default; see `.env.example`), and
+  only the read-only research tools are used. The answer is written by the chat model (`AI_MODEL`), or by
+  `KRIS_RESEARCH_MODEL` if set. On a laptop GPU a run takes about one to three minutes.
+
 ### 5e. Use Kris from your phone (home Wi-Fi, off by default)
 
 1. On the PC, double-click **`Set Kris phone password.bat`** and choose a password (at least 8 characters).

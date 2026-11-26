@@ -167,6 +167,23 @@ class TestUploadEndpoint(WebTestBase):
         history = self.request("GET", "/api/history")[1]["messages"]
         self.assertTrue(history[0]["content"].endswith("[attached: " + body["attachment"] + "]"))
 
+    def test_long_message_becomes_attached_text_file(self):
+        long_text = "ഓക്കെ, ഇത് ഒരു നീണ്ട സന്ദേശമാണ്. " * 300  # Malayalam: 3 bytes per character
+        status, chat, _ = self.request("POST", "/api/chat", {"message": long_text})
+        self.assertEqual(status, 200)
+        self.assertTrue(chat["ok"])
+        sent = [m for m in self.agent.memory.get_messages() if m.role.value == "user"][0].content
+        self.assertLess(len(sent), 1000)  # the agent gets a short prompt, never the whole text
+        self.assertIn("long message", sent)
+        saved = list(self.app.uploads_dir.glob("*_long_message.txt"))
+        self.assertEqual(len(saved), 1)
+        self.assertEqual(saved[0].read_text(encoding="utf-8"), long_text.strip())
+
+    def test_short_messages_and_commands_are_not_saved_as_files(self):
+        self.request("POST", "/api/chat", {"message": "hello"})
+        self.request("POST", "/api/chat", {"message": "/note " + "x" * 2000})
+        self.assertFalse(self.app.uploads_dir.exists() and any(self.app.uploads_dir.iterdir()))
+
     def test_bad_uploads_and_attachments_are_refused(self):
         self.assertFalse(self.upload("evil.exe", b"MZ")[1]["ok"])
         self.assertFalse(self.upload("fake.pdf", b"MZ")[1]["ok"])

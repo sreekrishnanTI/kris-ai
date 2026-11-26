@@ -37,7 +37,12 @@ from app.web.uploads import MAX_UPLOAD_BYTES, UploadError, resolve_attachment, s
 
 logger = get_logger("web")
 
-MAX_BODY_BYTES = 16 * 1024
+MAX_BODY_BYTES = 8 * 1024 * 1024  # chat requests; long messages are saved as a text file (see LONG_MESSAGE_CHARS)
+# Messages longer than this are saved as a .txt attachment that Kris reads part by part, so the
+# text box has no practical limit and MAX_INPUT_LENGTH / the model's context are never exceeded.
+LONG_MESSAGE_CHARS = 1500
+LONG_MESSAGE_PROMPT = ("I sent you a long message ({chars} characters); it is saved as the attached text file. "
+                       "Read all of it (every part) and reply to what it asks.")
 PAGE_PATH = Path(__file__).with_name("page.html")
 TOKEN_PLACEHOLDER = "__KRIS_TOKEN__"
 PHONE_PLACEHOLDER = "__KRIS_PHONE__"
@@ -149,6 +154,14 @@ class KrisWebApp:
              on_token: Optional[Callable[[str], None]] = None) -> dict[str, Any]:
         """One chat turn. With on_token, the reply's text is also passed on piece by piece as it is written."""
         text = message.strip()
+        if not attachment and len(text) > LONG_MESSAGE_CHARS and not text.startswith("/"):
+            if self.uploads_dir is None:
+                return {"ok": False, "error": "Message too long. Please send it in smaller parts."}
+            try:
+                stored = save_upload(self.uploads_dir, "long_message.txt", text.encode("utf-8"))
+            except UploadError as exc:
+                return {"ok": False, "error": str(exc)}
+            text, attachment = LONG_MESSAGE_PROMPT.format(chars=len(text)), stored.name
         if attachment:
             try:
                 path = resolve_attachment(self.uploads_dir, attachment)
@@ -162,6 +175,8 @@ class KrisWebApp:
             reply = (self.phone_access.command(text[len("/phone"):]) if self.phone_access is not None
                      else "Phone access is only available in the Kris web app.")
             return {"ok": True, "reply": reply, "model": "command"}
+        if text.split(maxsplit=1)[0].lower() == "/research":
+            return self._research(text[len("/research"):].strip(), on_token)
         if text.startswith("/") or text.lower() == "help":
             return {"ok": True, "reply": self._run_command(text), "model": "command"}
 
@@ -178,6 +193,18 @@ class KrisWebApp:
             model = getattr(self.agent.provider, "last_model", None) or getattr(self.agent.provider, "model", "")
         if response.success:
             return {"ok": True, "reply": response.content, "model": model}
+        return {"ok": False, "error": response.error or "Unknown error."}
+
+    def _research(self, question: str, on_token: Optional[Callable[[str], None]]) -> dict[str, Any]:
+        """/research runs the research pipeline; progress lines are streamed and the answer replaces them."""
+        if not question:
+            return {"ok": True, "reply": "Usage: /research <question>", "model": "command"}
+        progress = (lambda line: on_token(f"{line}\n")) if on_token is not None else None
+        with self._agent_lock:
+            response = self.agent.run_research(question, progress=progress)
+            model = getattr(getattr(self.agent, "research_orchestrator", None), "provider", None)
+        if response.success:
+            return {"ok": True, "reply": response.content, "model": getattr(model, "model", "") or "research"}
         return {"ok": False, "error": response.error or "Unknown error."}
 
     def _run_command(self, text: str) -> str:
@@ -432,7 +459,7 @@ def make_handler(app: KrisWebApp, port: int, phone: Any = None) -> type[BaseHTTP
             except ValueError:
                 length = -1
             if not 0 <= length <= MAX_BODY_BYTES:
-                self._json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "Body too large."})
+                self._json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "Message too long. Please send it in smaller parts."})
                 return None
             try:
                 data = json.loads(self.rfile.read(length) or b"{}")

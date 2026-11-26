@@ -11,7 +11,7 @@ import unittest
 from app.core.agent import Agent
 from app.core.config import Settings
 from app.personal import PersonalStore
-from app.web.server import KrisWebApp, create_server
+from app.web.server import MAX_BODY_BYTES, KrisWebApp, create_server
 
 TOKEN = "test-token-123"
 
@@ -54,6 +54,19 @@ class WebTestBase(unittest.TestCase):
 
 
 class TestWebSecurity(WebTestBase):
+    def oversized_post_status(self, path):
+        """Declare a body over MAX_BODY_BYTES without sending megabytes; the server must refuse it unread."""
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        conn.putrequest("POST", path, skip_host=True)
+        conn.putheader("Host", f"127.0.0.1:{self.port}")
+        conn.putheader("X-Kris-Token", TOKEN)
+        conn.putheader("Content-Type", "application/json")
+        conn.putheader("Content-Length", str(MAX_BODY_BYTES + 1))
+        conn.endheaders()
+        status = conn.getresponse().status
+        conn.close()
+        return status
+
     def test_binds_to_loopback_only(self):
         self.assertEqual(self.server.server_address[0], "127.0.0.1")
 
@@ -74,7 +87,7 @@ class TestWebSecurity(WebTestBase):
 
     def test_post_requires_json_and_size_limit(self):
         self.assertEqual(self.request("POST", "/api/chat", b"message=hi", content_type="text/plain")[0], 415)
-        self.assertEqual(self.request("POST", "/api/chat", {"message": "x" * 20000})[0], 413)
+        self.assertEqual(self.oversized_post_status("/api/chat"), 413)
         self.assertEqual(self.request("POST", "/api/chat", b"[1,2]")[0], 400)
         self.assertEqual(self.request("POST", "/api/chat", {"message": 5})[0], 400)
 

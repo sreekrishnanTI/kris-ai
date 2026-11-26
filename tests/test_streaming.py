@@ -47,6 +47,27 @@ class TestOllamaStreaming(unittest.TestCase):
         self.assertIs(json.loads(mock_urlopen.call_args[0][0].data)["stream"], True)
 
     @patch("urllib.request.urlopen")
+    def test_error_inside_the_stream_raises_provider_error(self, mock_urlopen):
+        from app.providers.base import ProviderError
+
+        mock_urlopen.return_value = _stream_response([
+            {"message": {"content": "Half an ans"}, "done": False}, {"error": "out of memory"}])
+        self.provider.on_token = lambda _piece: None
+        with self.assertRaises(ProviderError) as ctx:
+            self.provider.generate_response(self.messages)
+        self.assertIn("out of memory", str(ctx.exception))
+
+    @patch("urllib.request.urlopen")
+    def test_empty_stream_gives_empty_content_for_the_agent_to_reject(self, mock_urlopen):
+        # Agent.process turns empty content into "AI provider returned an empty response." and
+        # rolls memory back (tests/test_agent.py); the stream must not invent text here.
+        mock_urlopen.return_value = _stream_response([{"message": {"content": ""}, "done": True}])
+        self.provider.on_token = lambda _piece: None
+        response = self.provider.generate_response(self.messages)
+        self.assertEqual(response.content, "")
+        self.assertFalse(response.has_tool_calls)
+
+    @patch("urllib.request.urlopen")
     def test_a_failing_page_does_not_stop_the_reply(self, mock_urlopen):
         mock_urlopen.return_value = _stream_response([
             {"message": {"content": "Still "}, "done": False}, {"message": {"content": "saved"}, "done": True}])
