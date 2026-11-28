@@ -389,6 +389,29 @@ Every morning (at your `KRIS_BRIEFING_TIME`, default 08:00) and on demand via `/
 - Morning briefing fetches run asynchronously in a background thread with an overall 30s cap and 8s per-feed timeout so reminders and to-dos are never delayed. If no digest snapshot is cached yet, the briefing displays *"Digest is being prepared - type /digest"*.
 - Snapshots and items are persisted locally in `data/kris_digest.db`.
 
+### 5i. Look and feel (web app and phone)
+
+The web page uses an ash-black theme with soft white-to-grey light and slow, subtle motion (it stops if your
+system asks for reduced motion). **Colour always means something:**
+
+| Colour | Meaning | Examples |
+| :--- | :--- | :--- |
+| Red | Act now | Overdue reminders, a sharp market fall, a citation that matches no source (`?`) |
+| Amber | Look again | Due within the hour, arXiv preprints (not peer-reviewed), medium confidence, warnings |
+| Green | Safe to rely on | Market up, high confidence, done |
+| Blue | Neutral information | Tech and AI news, research |
+| Brown | Slow, long-term | Education and policy |
+| White / grey | Everything else | Text, links, layout |
+
+- `/digest` shows cards: market numbers (▲ green / ▼ red), numbered items with source, time, an **Open ↗** link and
+  a **Research this** button. The side panel shows the top headline of each section.
+- Research answers show citation chips, a confidence bar and a clickable Sources list.
+- Links are clickable and open in a new tab. Only `http(s)` addresses become links, and nothing an AI or a feed writes
+  is ever turned into HTML.
+- **Add to home screen:** KRIS has an app icon and manifest. On a phone, open KRIS and choose *Add to Home screen*
+  (Chrome menu or Safari share button). Because the phone address uses a self-signed certificate, the browser may add
+  it as a shortcut rather than a full app; it still opens KRIS directly.
+
 ### 5e. Use Kris from your phone (home Wi-Fi, off by default)
 
 1. On the PC, double-click **`Set Kris phone password.bat`** and choose a password (at least 8 characters).

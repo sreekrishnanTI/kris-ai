@@ -79,6 +79,12 @@ ANSWER_PROMPT = (
 )
 
 
+class ResearchStopped(Exception):
+    """Raised (by the progress callback or the model wrapper) when the user presses Stop."""
+
+    stops_stream = True
+
+
 @dataclass(frozen=True)
 class ResearchLimits:
     max_searches: int = 8
@@ -385,6 +391,9 @@ class ResearchOrchestrator:
             final = f"{head}\n\n{label}{sep}{tail}" if sep else f"{final}\n\n{label}"
             status = "done"
             return final
+        except ResearchStopped:
+            status = "stopped"
+            raise
         finally:
             self.ledger.finish(status)
 

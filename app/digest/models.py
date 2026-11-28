@@ -2,8 +2,23 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from typing import Optional
+import datetime as dt
+from dataclasses import asdict, dataclass, field
+from typing import Any, Optional
+
+
+def local_time_label(iso: str) -> str:
+    """"2026-11-28T06:56:00+00:00" -> "28 Nov, 12:26" in this PC's time zone (raw text if unparsable)."""
+    try:
+        moment = dt.datetime.fromisoformat(iso)
+    except (TypeError, ValueError):
+        return (iso or "")[:16].replace("T", " ")
+    if moment.tzinfo is not None:
+        moment = moment.astimezone()
+    return moment.strftime("%d %b, %H:%M")
+
+
+SECTION_TITLES = {"market_news": "Market", "tech": "Tech", "ai_research": "AI and research", "education": "Education"}
 
 
 @dataclass(frozen=True)
@@ -55,10 +70,10 @@ class DigestReport:
         return sum(len(items) for items in self.sections.values())
 
     def format_text(self, max_per_section: Optional[int] = None) -> str:
-        lines: list[str] = [f"Daily Digest ({self.generated_at[:16].replace('T', ' ')})"]
+        lines: list[str] = [f"Daily Digest ({local_time_label(self.generated_at)})"]
 
-        # 1. Market Section
-        lines.append(f"\n1. Stock Market\n{self.market_disclaimer}")
+        # Sections are named, not numbered: numbers belong to items only ("item 3")
+        lines.append(f"\nMARKET\n{self.market_disclaimer}")
         if self.market_note:
             lines.append(self.market_note)
 
@@ -76,9 +91,9 @@ class DigestReport:
 
         # Section display mappings
         section_titles = [
-            ("tech", "2. Tech News"),
-            ("ai_research", "3. AI & Research"),
-            ("education", "4. Education News"),
+            ("tech", "TECH"),
+            ("ai_research", "AI AND RESEARCH"),
+            ("education", "EDUCATION"),
         ]
 
         for sec_key, sec_title in section_titles:
@@ -95,7 +110,7 @@ class DigestReport:
         # User Topics
         topic_sections = [k for k in self.sections.keys() if k.startswith("topic:")]
         if topic_sections:
-            lines.append("\n5. User Topics")
+            lines.append("\nYOUR TOPICS")
             for t_sec in topic_sections:
                 topic_name = t_sec.split(":", 1)[1]
                 t_items = self.sections[t_sec]
@@ -110,3 +125,20 @@ class DigestReport:
 
         lines.append("\nType /digest <number> to view an item or /research <number> to research it.")
         return "\n".join(lines)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Structured digest for the web page's cards (plain data, never markup)."""
+        sections = []
+        for key, items in self.sections.items():
+            title = SECTION_TITLES.get(key) or (key.split(":", 1)[1] if key.startswith("topic:") else key)
+            sections.append({"key": key, "title": title, "items": [asdict(item) for item in items]})
+        return {
+            "generated_at": self.generated_at,
+            "generated_label": local_time_label(self.generated_at),
+            "market_indices": [asdict(index) for index in self.market_indices],
+            "market_disclaimer": self.market_disclaimer,
+            "market_note": self.market_note,
+            "error_notes": list(self.error_notes),
+            "sections": sections,
+            "total_items": self.total_items(),
+        }

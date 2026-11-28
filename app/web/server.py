@@ -54,6 +54,96 @@ _ATTACHMENT_HINT_RE = re.compile(r"\n\n\[Attached file: (.+?) - read it with rea
 HISTORY_TURNS = 25  # earlier turns shown in the chat window when it opens
 
 
+STOPPED_RESULT = {"ok": False, "stopped": True, "error": "Stopped. Nothing from this message was kept."}
+
+
+class _StopRequested(Exception):
+    """The user pressed Stop during a chat turn."""
+
+    stops_stream = True  # lets the Ollama provider close a reply that is being streamed
+
+
+class _StopCheckProvider:
+    """Wraps the AI provider for one turn: every new model request first checks the Stop button.
+
+    All other attributes (model, on_token, chat_provider ...) pass straight through to the real provider.
+    """
+
+    def __init__(self, inner: Any, event: threading.Event, error: type[Exception]) -> None:
+        object.__setattr__(self, "_inner", inner)
+        object.__setattr__(self, "_event", event)
+        object.__setattr__(self, "_error", error)
+
+    def generate_response(self, *args: Any, **kwargs: Any) -> Any:
+        if self._event.is_set():
+            raise self._error()
+        return self._inner.generate_response(*args, **kwargs)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        setattr(self._inner, name, value)
+
+
+class _TurnStop:
+    """Marks one turn as running so the Stop button can reach it (used inside the agent lock)."""
+
+    def __init__(self, app: "KrisWebApp") -> None:
+        self.app = app
+        self.event = app._stop_event
+
+    def __enter__(self) -> "_TurnStop":
+        self.event.clear()
+        self.app._turn_running = True
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        self.app._turn_running = False
+        self.event.clear()
+
+    def wrap_tokens(self, on_token: Optional[Callable[[str], None]]) -> Optional[Callable[[str], None]]:
+        if on_token is None:
+            return None
+
+        def checked(piece: str) -> None:
+            if self.event.is_set():
+                raise _StopRequested()
+            on_token(piece)
+
+        return checked
+
+
+def _app_files() -> dict[str, Callable[[], tuple[bytes, str]]]:
+    from app.web import icons
+
+    return {
+        "/manifest.webmanifest": lambda: (icons.manifest(), "application/manifest+json"),
+        "/icon.svg": lambda: (icons.ICON_SVG.encode("utf-8"), "image/svg+xml"),
+        "/icon-192.png": lambda: (icons.png_icon(192), "image/png"),
+        "/icon-512.png": lambda: (icons.png_icon(512), "image/png"),
+    }
+
+
+_APP_FILES = _app_files()
+
+SOON_MINUTES = 60
+
+
+def urgency(due_iso: Optional[str], now: Optional[dt.datetime] = None) -> str:
+    """Colour meaning on the page: "overdue" (red), "soon" (amber, within an hour), "later" (neutral)."""
+    try:
+        due = dt.datetime.fromisoformat(str(due_iso))
+    except (TypeError, ValueError):
+        return "later"
+    now = now or dt.datetime.now()
+    if due.tzinfo is not None:
+        due = due.astimezone().replace(tzinfo=None)
+    if due < now:
+        return "overdue"
+    return "soon" if due - now <= dt.timedelta(minutes=SOON_MINUTES) else "later"
+
+
 def _local_day(iso: str) -> str:
     """'Today', 'Yesterday' or e.g. 'Thu 19 Nov' for a saved timestamp."""
     try:
@@ -71,7 +161,8 @@ def _local_day(iso: str) -> str:
 _SECURITY_HEADERS = {
     "Content-Security-Policy": (
         "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
-        "connect-src 'self'; img-src 'self' data:; media-src blob:; base-uri 'none'; form-action 'none'; "
+        "connect-src 'self'; img-src 'self' data:; media-src blob:; manifest-src 'self'; base-uri 'none'; "
+        "form-action 'none'; "
         "frame-ancestors 'none'"
     ),
     "X-Frame-Options": "DENY",
@@ -98,6 +189,8 @@ class KrisWebApp:
         self.phone_access: Any = None  # PhoneAccess when running as the web app (switch for /phone)
         self.token = token or secrets.token_urlsafe(32)
         self._agent_lock = threading.Lock()  # the Agent is not thread-safe; one turn at a time
+        self._stop_event = threading.Event()  # set by the Stop button; checked before each model call
+        self._turn_running = False
         self._notify_lock = threading.Lock()
         self._notifications: deque[dict[str, Any]] = deque(maxlen=50)
         self._notify_seq = 0
@@ -189,26 +282,50 @@ class KrisWebApp:
                             "reply": "Refreshing in the background - type /digest in a minute",
                             "model": "command",
                         }
-            return {"ok": True, "reply": self._run_command(text), "model": "command"}
+            result: dict[str, Any] = {"ok": True, "reply": self._run_command(text), "model": "command"}
+            if arg in ("", "refresh"):
+                report = self._latest_digest()
+                if report is not None:
+                    result["digest"] = report  # the page draws cards from this; "reply" stays as the text version
+            return result
         if text.split(maxsplit=1)[0].lower() == "/research":
             return self._research(text[len("/research"):].strip(), on_token)
         if text.startswith("/") or text.lower() == "help":
             return {"ok": True, "reply": self._run_command(text), "model": "command"}
 
-        with self._agent_lock:
+        with self._agent_lock, self._stoppable() as stop:
             # Set inside the lock: another device's turn must never receive this reply's words
-            streams = hasattr(self.agent.provider, "on_token")
+            provider = self.agent.provider
+            streams = hasattr(provider, "on_token")
             if streams:
-                self.agent.provider.on_token = on_token
+                provider.on_token = stop.wrap_tokens(on_token)
+            self.agent.provider = _StopCheckProvider(provider, stop.event, _StopRequested)
+            response = None
             try:
                 response = self.agent.process(text)
+            except _StopRequested:
+                pass  # the agent rolled the turn back; nothing from it is kept
             finally:
+                self.agent.provider = provider
                 if streams:
-                    self.agent.provider.on_token = None
-            model = getattr(self.agent.provider, "last_model", None) or getattr(self.agent.provider, "model", "")
-        if response.success:
+                    provider.on_token = None
+            model = getattr(provider, "last_model", None) or getattr(provider, "model", "")
+        if response is not None and response.success:
             return {"ok": True, "reply": response.content, "model": model}
+        if response is None or stop.event.is_set():
+            return STOPPED_RESULT
         return {"ok": False, "error": response.error or "Unknown error."}
+
+    # ---- Stop button ------------------------------------------------------------
+    def _stoppable(self) -> "_TurnStop":
+        return _TurnStop(self)
+
+    def stop(self) -> dict[str, Any]:
+        """The Stop button: the running turn ends at its next step and keeps nothing."""
+        running = self._turn_running
+        if running:
+            self._stop_event.set()
+        return {"ok": True, "stopping": running}
 
     def _research(self, question: str, on_token: Optional[Callable[[str], None]]) -> dict[str, Any]:
         """/research runs the research pipeline; progress lines are streamed and the answer replaces them."""
@@ -224,10 +341,26 @@ class KrisWebApp:
                     target_question = f"News headline from digest item {question} (from a news feed): {clean_title}"
                 else:
                     return {"ok": True, "reply": f"Item {question} not found in the current digest.", "model": "command"}
-        progress = (lambda line: on_token(f"{line}\n")) if on_token is not None else None
-        with self._agent_lock:
-            response = self.agent.run_research(target_question, progress=progress)
-            model = getattr(getattr(self.agent, "research_orchestrator", None), "provider", None)
+        from app.research.orchestrator import ResearchStopped
+
+        with self._agent_lock, self._stoppable() as stop:
+            def progress(line: str) -> None:
+                if stop.event.is_set():
+                    raise ResearchStopped()  # checked before every search, page and note
+                if on_token is not None:
+                    on_token(f"{line}\n")
+
+            orchestrator = getattr(self.agent, "research_orchestrator", None)
+            model = getattr(orchestrator, "provider", None)
+            if orchestrator is not None:
+                orchestrator.provider = _StopCheckProvider(model, stop.event, ResearchStopped)
+            try:
+                response = self.agent.run_research(target_question, progress=progress)
+            except ResearchStopped:
+                return STOPPED_RESULT
+            finally:
+                if orchestrator is not None:
+                    orchestrator.provider = model
         if response.success:
             return {"ok": True, "reply": response.content, "model": getattr(model, "model", "") or "research"}
         return {"ok": False, "error": response.error or "Unknown error."}
@@ -267,19 +400,44 @@ class KrisWebApp:
         return shown
 
     # ---- Today panel ----------------------------------------------------------
+    def _latest_digest(self) -> Optional[dict[str, Any]]:
+        """The cached digest as plain data, or None when the digest is off or not fetched yet."""
+        digest = getattr(self.agent, "digest", None)
+        if digest is None or not getattr(getattr(digest, "config", None), "enabled", False):
+            return None
+        try:
+            report = digest.store.get_latest_digest()
+        except Exception as exc:  # the panel must never fail because of the digest
+            logger.warning("Could not read the digest: %s", type(exc).__name__)
+            return None
+        return report.to_dict() if report is not None else None
+
     def today(self) -> dict[str, Any]:
         from app.personal import describe_repeat, format_due
 
         reminders = self.store.list_reminders()
         todos = self.store.list_todos()
+        now = dt.datetime.now()
+        headlines = []
+        report = self._latest_digest()
+        if report is not None:  # the first item of each section, for the Today panel
+            for section in report["sections"]:
+                if section["items"]:
+                    item = section["items"][0]
+                    headlines.append({"number": item["number"], "title": item["title"], "section": section["key"],
+                                      "label": section["title"], "url": item["url"]})
         return {
             "date": dt.date.today().strftime("%A %d %B %Y"),
             "model": getattr(self.agent.provider, "model", ""),
             "voice": self.speech is not None,
             "voices": self._voice_choices(),
             "reminders": [{"id": r.id, "text": r.text, "when": format_due(r.due_at),
-                           "repeat": describe_repeat(r.repeat, r.due_at)} for r in reminders],
-            "todos": [{"id": t.id, "text": t.text, "due": format_due(t.due_at)} for t in todos],
+                           "repeat": describe_repeat(r.repeat, r.due_at),
+                           "urgency": urgency(r.due_at, now)} for r in reminders],
+            "todos": [{"id": t.id, "text": t.text, "due": format_due(t.due_at),
+                       "urgency": urgency(t.due_at, now) if t.due_at else "none"} for t in todos],
+            "headlines": headlines[:6],
+            "digest_time": report["generated_label"] if report else "",
         }
 
     def _voice_choices(self) -> list[dict[str, str]]:
@@ -563,6 +721,15 @@ def make_handler(app: KrisWebApp, port: int, phone: Any = None) -> type[BaseHTTP
                 if self._guard(require_token=False):
                     self._send(HTTPStatus.OK, app.render_page(phone=phone is not None), "text/html; charset=utf-8")
                 return
+            if url.path in _APP_FILES:
+                # Home-screen app files hold nothing private, and browsers fetch them without the page's
+                # token or (for the manifest) the login cookie, so only the host checks apply.
+                if (phone is not None and self._phone_basic_ok()) or (phone is None and self._host_ok()):
+                    body, content_type = _APP_FILES[url.path]()
+                    self._send(HTTPStatus.OK, body, content_type)
+                elif phone is None:
+                    self._json(HTTPStatus.FORBIDDEN, {"error": "Forbidden host."})
+                return
             if not url.path.startswith("/api/"):
                 self._json(HTTPStatus.NOT_FOUND, {"error": "Not found."})
                 return
@@ -621,6 +788,8 @@ def make_handler(app: KrisWebApp, port: int, phone: Any = None) -> type[BaseHTTP
                     self._json(HTTPStatus.OK, app.cancel_reminder(int(match.group(1))))
                 elif match := _ROUTE_REMINDER_SNOOZE.match(path):
                     self._json(HTTPStatus.OK, app.snooze_reminder(int(match.group(1))))
+                elif path == "/api/stop":
+                    self._json(HTTPStatus.OK, app.stop())
                 elif path == "/api/speak":
                     self._handle_speak(data)
                 else:

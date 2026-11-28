@@ -48,6 +48,18 @@ tested phases. Each phase/step ends with a report in `docs/` and waits for his e
   - Review fixes applied (time cap, store lock, web briefing, marked headlines). Full suite on Windows venv
     (2026-11-28): 821 tests OK, 1 skipped. Not yet live-checked.
   - Workflow: Claude decides/reviews and writes prompts; Antigravity implements.
+- **Phase 8 Step 2 done (2026-11-28): UI upgrade** — `docs/PHASE_8_STEP_2_REPORT.md`. Ash-black theme, colour only
+  with meaning (red act now, amber look again, green reliable, blue info, brown long-term), digest cards, safe rich
+  rendering (DOM only, http(s) links only), urgency-coloured Today panel, manifest + icons (`app/web/icons.py`), no
+  service worker. Built by Claude. Stop button (Send turns into Stop; `/api/stop`; checked before each model
+  call, each streamed word and each research step; stopped turns keep nothing). Full suite: 852 tests OK, 1 skipped.
+- **Phase 8 Step 3 done (2026-11-28): Performance, feed & logging fixes** — `docs/PHASE_8_STEP_3_REPORT.md`.
+  - Ollama sends `"think": false` by default (`OLLAMA_THINK=false`, documented in `.env.example`) with automatic
+    one-time HTTP 400 retry + per-instance fallback if a model lacks thinking support.
+  - Default Digest AI feed changed to arXiv Atom API (`export.arxiv.org/api/query...max_results=6`, overridable via `KRIS_DIGEST_AI_FEED`).
+  - Google News topic items split trailing `" - Publisher"` into `source_name` and drop empty/title-repeating summaries.
+  - Test suite logs redirected to a temporary directory in `tests/__init__.py` so `data/logs/kris.log` stays clean.
+  - Full suite on Windows venv: 843 tests OK, 1 skipped.
 
 ## Longer roadmap (agreed in chat, not started)
 Research Mode steps 3–7 → Claude API as optional "cloud brain" (`/deep`, ask before sending, never train on its
