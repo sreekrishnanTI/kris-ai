@@ -481,6 +481,87 @@ class TestOllamaProvider(unittest.TestCase):
         self.assertEqual(mock_urlopen.call_count, 2)
         err400.close.assert_called_once()
 
+    @patch.dict("os.environ", {}, clear=False)
+    @patch("urllib.request.urlopen")
+    def test_payload_disables_thinking_by_default(self, mock_urlopen: MagicMock) -> None:
+        """Verify /api/chat payload sends think=False by default."""
+        import os
+
+        os.environ.pop("OLLAMA_THINK", None)
+        mock_urlopen.return_value = FakeHTTPResponse({
+            "model": "qwen3.5:4b",
+            "message": {"role": "assistant", "content": "Fast reply."},
+            "done": True,
+        })
+
+        self.provider.generate_response([Message(role=MessageRole.USER, content="Hi")])
+
+        req = mock_urlopen.call_args[0][0]
+        sent = json.loads(req.data.decode("utf-8"))
+        self.assertIn("think", sent)
+        self.assertIs(sent["think"], False)
+
+    @patch.dict("os.environ", {"OLLAMA_THINK": "true"})
+    @patch("urllib.request.urlopen")
+    def test_ollama_think_env_true_omits_think_field(self, mock_urlopen: MagicMock) -> None:
+        """Verify OLLAMA_THINK=true omits the 'think' field from /api/chat payload."""
+        mock_urlopen.return_value = FakeHTTPResponse({
+            "model": "qwen3.5:4b",
+            "message": {"role": "assistant", "content": "Thinking reply."},
+            "done": True,
+        })
+
+        self.provider.generate_response([Message(role=MessageRole.USER, content="Hi")])
+
+        req = mock_urlopen.call_args[0][0]
+        sent = json.loads(req.data.decode("utf-8"))
+        self.assertNotIn("think", sent)
+
+    @patch.dict("os.environ", {}, clear=False)
+    @patch("urllib.request.urlopen")
+    def test_http_400_think_unsupported_retries_and_remembers(self, mock_urlopen: MagicMock) -> None:
+        """Verify HTTP 400 mentioning 'think' retries once without 'think' and remembers per instance."""
+        import os
+
+        os.environ.pop("OLLAMA_THINK", None)
+        err400 = urllib.error.HTTPError(
+            "http://localhost:11434/api/chat",
+            400,
+            "Bad Request",
+            {},
+            io.BytesIO(b'{"error":"invalid option or unsupported parameter: think"}'),
+        )
+        err400.close = MagicMock()
+
+        resp1 = FakeHTTPResponse({
+            "model": "llama3.2",
+            "message": {"role": "assistant", "content": "Retried cleanly."},
+            "done": True,
+        })
+        resp2 = FakeHTTPResponse({
+            "model": "llama3.2",
+            "message": {"role": "assistant", "content": "Remembered on next turn."},
+            "done": True,
+        })
+        mock_urlopen.side_effect = [err400, resp1, resp2]
+
+        out1 = self.provider.generate_response([Message(role=MessageRole.USER, content="Turn 1")])
+        self.assertEqual(out1.content, "Retried cleanly.")
+        self.assertEqual(mock_urlopen.call_count, 2)
+        err400.close.assert_called_once()
+
+        first_payload = json.loads(mock_urlopen.call_args_list[0][0][0].data.decode("utf-8"))
+        retry_payload = json.loads(mock_urlopen.call_args_list[1][0][0].data.decode("utf-8"))
+        self.assertIs(first_payload.get("think"), False)
+        self.assertNotIn("think", retry_payload)
+
+        # Next turn on the same instance omits 'think' immediately (1 call)
+        out2 = self.provider.generate_response([Message(role=MessageRole.USER, content="Turn 2")])
+        self.assertEqual(out2.content, "Remembered on next turn.")
+        self.assertEqual(mock_urlopen.call_count, 3)
+        third_payload = json.loads(mock_urlopen.call_args_list[2][0][0].data.decode("utf-8"))
+        self.assertNotIn("think", third_payload)
+
 
 if __name__ == "__main__":
     unittest.main()

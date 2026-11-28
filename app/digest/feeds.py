@@ -36,6 +36,44 @@ def clean_summary(text: str, limit: int = 240) -> str:
     return cleaned
 
 
+def _split_google_news_title(raw_title: str, default_source: str) -> tuple[str, str, str]:
+    """Split trailing ' - Publisher' from a Google News headline.
+
+    Returns:
+        (short_title, full_title, source_name)
+    """
+    full_title = clean_summary(raw_title, limit=300)
+    source = default_source
+    if " - " in full_title:
+        head, _, pub = full_title.rpartition(" - ")
+        if head.strip() and pub.strip():
+            full_title = head.strip()
+            source = clean_summary(pub, limit=60)
+    return clean_summary(full_title, limit=160), full_title, source
+
+
+def _is_redundant_summary(summary: str, full_title: str, short_title: str, publisher: str) -> bool:
+    """Return True when a Google News summary is empty or only repeats the title (+ publisher)."""
+    if not summary:
+        return True
+    norm = lambda s: re.sub(r"\s+", " ", s).strip().lower()
+    s_norm = norm(summary)
+    t_full = norm(full_title)
+    t_short = norm(short_title)
+    p_norm = norm(publisher)
+    candidates = [s_norm]
+    if p_norm and s_norm.endswith(p_norm):
+        candidates.append(s_norm[:-len(p_norm)].rstrip(" -–—|·"))
+    for cand in candidates:
+        if not cand or cand == t_full or cand == t_short:
+            return True
+        if t_short.endswith("…") and cand.startswith(t_short[:-1]):
+            return True
+        if cand.endswith("…") and t_full.startswith(cand[:-1]):
+            return True
+    return False
+
+
 class FeedParserError(ValueError):
     """Raised when feed parsing fails or safety constraints are violated."""
 
@@ -68,6 +106,7 @@ class FeedFetcher:
             raise FeedParserError(f"Failed to parse XML from {url}: {exc}") from exc
 
         name = source_name or self._derive_source_name(url, root)
+        is_google_news = (urlsplit(url).hostname or "").lower() == "news.google.com"
         items: list[DigestItem] = []
 
         # Check if RSS 2.0 (<channel><item>)
@@ -75,9 +114,16 @@ class FeedFetcher:
         if channel is not None:
             raw_items = channel.findall("item")
             for idx, item_elem in enumerate(raw_items[:max_items]):
-                title = clean_summary(item_elem.findtext("title") or "Untitled", limit=160)
-                link = (item_elem.findtext("link") or "").strip()
+                raw_title = item_elem.findtext("title") or "Untitled"
                 desc = clean_summary(item_elem.findtext("description") or "")
+                item_source = name
+                if is_google_news:
+                    title, full_title, item_source = _split_google_news_title(raw_title, name)
+                    if _is_redundant_summary(desc, full_title, title, item_source):
+                        desc = ""
+                else:
+                    title = clean_summary(raw_title, limit=160)
+                link = (item_elem.findtext("link") or "").strip()
                 pub_date = (item_elem.findtext("pubDate") or "").strip()
 
                 if not link and item_elem.find("guid") is not None:
@@ -94,7 +140,7 @@ class FeedFetcher:
                         section=section,
                         title=title,
                         summary=desc,
-                        source_name=name,
+                        source_name=item_source,
                         url=link,
                         published=pub_date[:25],
                     )

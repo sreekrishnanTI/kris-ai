@@ -77,6 +77,14 @@ class OllamaProvider(AIProvider):
         self.timeout: float = max(1.0, float(timeout))
         # Set by the web app for one turn: receives the reply text piece by piece as it is written
         self.on_token: Optional[Callable[[str], None]] = None
+        # Remembered per provider instance if the model/server rejects the "think" field
+        self._think_unsupported: bool = False
+
+    def _should_disable_thinking(self) -> bool:
+        """Return True when payload should include 'think': False."""
+        if self._think_unsupported:
+            return False
+        return os.getenv("OLLAMA_THINK", "false").strip().lower() not in {"true", "1", "yes"}
 
     def __repr__(self) -> str:
         return (
@@ -141,6 +149,8 @@ class OllamaProvider(AIProvider):
             "stream": False,
             "options": {"num_ctx": CONTEXT_TOKENS},
         }
+        if self._should_disable_thinking():
+            payload["think"] = False
         if ollama_tools:
             payload["tools"] = ollama_tools
         # Plain replies are streamed so the user sees words at once; tool decisions are not
@@ -154,7 +164,9 @@ class OllamaProvider(AIProvider):
         }
 
         raw_json: dict[str, Any]
-        for attempt in range(1, MAX_REQUEST_ATTEMPTS + 1):
+        transient_attempt = 1
+        max_total_attempts = MAX_REQUEST_ATTEMPTS + 2  # allow one think fallback + one tools fallback
+        for _ in range(max_total_attempts):
             req = urllib.request.Request(
                 url=endpoint_url,
                 data=request_body,
@@ -183,18 +195,30 @@ class OllamaProvider(AIProvider):
                         raw_err = raw_err[:300] + "..."
 
                     # Transient server errors: retry at most once
-                    if http_err.code in RETRYABLE_HTTP_STATUSES and attempt < MAX_REQUEST_ATTEMPTS:
+                    if http_err.code in RETRYABLE_HTTP_STATUSES and transient_attempt < MAX_REQUEST_ATTEMPTS:
                         try:
                             logger.warning(
                                 "Transient Ollama server error (HTTP %d) on attempt %d/%d; retrying in %.1fs...",
                                 http_err.code,
-                                attempt,
+                                transient_attempt,
                                 MAX_REQUEST_ATTEMPTS,
                                 DEFAULT_RETRY_BACKOFF_SECONDS,
                             )
                         except Exception:
                             pass
+                        transient_attempt += 1
                         time.sleep(DEFAULT_RETRY_BACKOFF_SECONDS)
+                        continue
+
+                    if http_err.code == 400 and "think" in raw_err.lower() and "think" in payload:
+                        # Model/server does not support the "think" field; remember and retry once without it
+                        logger.info(
+                            "Ollama model '%s' does not support 'think' field. Retrying without it.",
+                            self.model,
+                        )
+                        self._think_unsupported = True
+                        payload.pop("think", None)
+                        request_body = json.dumps(payload).encode("utf-8")
                         continue
 
                     if http_err.code == 400 and "does not support tools" in raw_err and payload.get("tools"):
@@ -223,19 +247,20 @@ class OllamaProvider(AIProvider):
                             getattr(http_err, "headers", None) or getattr(http_err, "hdrs", None)
                         )
                         if (
-                            attempt < MAX_REQUEST_ATTEMPTS
+                            transient_attempt < MAX_REQUEST_ATTEMPTS
                             and retry_after is not None
                             and 0.0 <= retry_after <= MAX_RATE_LIMIT_RETRY_SECONDS
                         ):
                             try:
                                 logger.warning(
                                     "Transient Ollama rate limit (HTTP 429) on attempt %d/%d; retrying in %.1fs...",
-                                    attempt,
+                                    transient_attempt,
                                     MAX_REQUEST_ATTEMPTS,
                                     retry_after,
                                 )
                             except Exception:
                                 pass
+                            transient_attempt += 1
                             time.sleep(retry_after)
                             continue
 
@@ -301,8 +326,10 @@ class OllamaProvider(AIProvider):
                 pieces.append(piece)
                 try:
                     self.on_token(piece)
-                except Exception:
-                    pass  # the page went away; finish the reply so it is still saved
+                except Exception as exc:
+                    if getattr(exc, "stops_stream", False):
+                        raise  # the user pressed Stop: close the stream so Ollama stops writing
+                    # otherwise the page went away; finish the reply so it is still saved
             if last.get("done"):
                 break
         message = dict(last.get("message") or {"role": "assistant"})

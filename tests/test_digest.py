@@ -172,6 +172,93 @@ class TestFeedFetcher(unittest.TestCase):
         with self.assertRaises(FeedParserError):
             self.parser.fetch_feed("https://example.com/broken", section="test")
 
+    def test_arxiv_api_atom_fixture_and_default_url(self) -> None:
+        arxiv_api_atom = """<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title type="html">ArXiv Query: search_query=cat:cs.AI OR cat:cs.CL&amp;id_list=&amp;start=0&amp;max_results=6</title>
+  <id>http://arxiv.org/api/xyz</id>
+  <entry>
+    <id>http://arxiv.org/abs/2611.00123v1</id>
+    <published>2026-11-27T18:00:00Z</published>
+    <title>Structured Memory Agents in Local Environments</title>
+    <summary>We evaluate bounded memory transactions for small open-weight models.</summary>
+    <link href="http://arxiv.org/abs/2611.00123v1" rel="alternate" type="text/html"/>
+    <link title="pdf" href="http://arxiv.org/pdf/2611.00123v1" rel="related" type="application/pdf"/>
+  </entry>
+</feed>
+"""
+        with patch.dict("os.environ", {}, clear=False):
+            import os
+            os.environ.pop("KRIS_DIGEST_AI_FEED", None)
+            cfg = DigestConfig.from_env()
+            self.assertEqual(len(cfg.ai_feeds), 1)
+            self.assertIn("export.arxiv.org/api/query", cfg.ai_feeds[0])
+            self.assertIn("max_results=6", cfg.ai_feeds[0])
+
+        with patch.dict("os.environ", {"KRIS_DIGEST_AI_FEED": "https://example.com/custom_ai.xml"}):
+            cfg_override = DigestConfig.from_env()
+            self.assertEqual(cfg_override.ai_feeds, ("https://example.com/custom_ai.xml",))
+
+        self.mock_fetcher.get.return_value = make_page(cfg.ai_feeds[0], arxiv_api_atom, "application/atom+xml")
+        items = self.parser.fetch_feed(cfg.ai_feeds[0], section="ai_research", start_number=1, max_items=6)
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0].title, "Structured Memory Agents in Local Environments")
+        self.assertEqual(items[0].url, "http://arxiv.org/abs/2611.00123v1")
+        self.assertIn("bounded memory transactions", items[0].summary)
+
+    def test_google_news_splits_publisher_and_drops_redundant_summary(self) -> None:
+        google_news_rss = """<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0">
+  <channel>
+    <title>"Kochi" - Google News</title>
+    <item>
+      <title>Kochi Metro Phase 2 opens - The Hindu</title>
+      <link>https://news.google.com/rss/articles/CBMi1</link>
+      <description>&lt;a href="https://news.google.com/rss/articles/CBMi1"&gt;Kochi Metro Phase 2 opens&lt;/a&gt;&amp;nbsp;&amp;nbsp;&lt;font color="#6f6f6f"&gt;The Hindu&lt;/font&gt;</description>
+      <pubDate>Fri, 27 Nov 2026 09:00:00 GMT</pubDate>
+    </item>
+    <item>
+      <title>Water Metro - New Route Announced - The Indian Express</title>
+      <link>https://news.google.com/rss/articles/CBMi2</link>
+      <description>Water Metro - New Route Announced - The Indian Express</description>
+      <pubDate>Fri, 27 Nov 2026 08:00:00 GMT</pubDate>
+    </item>
+    <item>
+      <title>Port expansion begins - LiveMint</title>
+      <link>https://news.google.com/rss/articles/CBMi3</link>
+      <description></description>
+      <pubDate>Fri, 27 Nov 2026 07:00:00 GMT</pubDate>
+    </item>
+    <item>
+      <title>Tech park adds 5000 jobs - BBC</title>
+      <link>https://news.google.com/rss/articles/CBMi4</link>
+      <description>Detailed report explaining the multi-year expansion plan.</description>
+      <pubDate>Fri, 27 Nov 2026 06:00:00 GMT</pubDate>
+    </item>
+  </channel>
+</rss>
+"""
+        gnews_url = "https://news.google.com/rss/search?q=Kochi&hl=en-IN&gl=IN&ceid=IN:en"
+        self.mock_fetcher.get.return_value = make_page(gnews_url, google_news_rss)
+        items = self.parser.fetch_feed(gnews_url, section="topic:Kochi", start_number=1, max_items=5)
+        self.assertEqual(len(items), 4)
+
+        self.assertEqual(items[0].title, "Kochi Metro Phase 2 opens")
+        self.assertEqual(items[0].source_name, "The Hindu")
+        self.assertEqual(items[0].summary, "")
+
+        self.assertEqual(items[1].title, "Water Metro - New Route Announced")
+        self.assertEqual(items[1].source_name, "The Indian Express")
+        self.assertEqual(items[1].summary, "")
+
+        self.assertEqual(items[2].title, "Port expansion begins")
+        self.assertEqual(items[2].source_name, "LiveMint")
+        self.assertEqual(items[2].summary, "")
+
+        self.assertEqual(items[3].title, "Tech park adds 5000 jobs")
+        self.assertEqual(items[3].source_name, "BBC")
+        self.assertEqual(items[3].summary, "Detailed report explaining the multi-year expansion plan.")
+
 
 class TestMarketFetcher(unittest.TestCase):
     def setUp(self) -> None:

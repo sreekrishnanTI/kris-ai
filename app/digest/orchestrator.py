@@ -24,7 +24,7 @@ from app.research.fetcher import SafeFetcher
 logger = get_logger("digest")
 
 DEFAULT_TECH_FEEDS = "https://feeds.arstechnica.com/arstechnica/technology-lab, https://www.theverge.com/rss/index.xml"
-DEFAULT_AI_FEEDS = "https://rss.arxiv.org/rss/cs.AI+cs.CL"
+DEFAULT_AI_FEEDS = "https://export.arxiv.org/api/query?search_query=cat:cs.AI+OR+cat:cs.CL&sortBy=submittedDate&sortOrder=descending&max_results=6"
 DEFAULT_EDU_FEEDS = "https://www.thehindu.com/education/feeder/default.rss, https://indianexpress.com/section/education/feed/"
 DEFAULT_MARKET_NEWS_FEEDS = "https://economictimes.indiatimes.com/markets/rssfeeds/1977021501.cms, https://www.livemint.com/rss/markets"
 
@@ -36,7 +36,7 @@ class DigestConfig:
     watchlist: tuple[str, ...] = ("TCS.NS", "INFY.NS", "RELIANCE.NS")
     topics: tuple[str, ...] = ()
     tech_feeds: tuple[str, ...] = ("https://feeds.arstechnica.com/arstechnica/technology-lab",)
-    ai_feeds: tuple[str, ...] = ("https://rss.arxiv.org/rss/cs.AI+cs.CL",)
+    ai_feeds: tuple[str, ...] = (DEFAULT_AI_FEEDS,)
     edu_feeds: tuple[str, ...] = ("https://www.thehindu.com/education/feeder/default.rss",)
     market_news_feeds: tuple[str, ...] = ("https://economictimes.indiatimes.com/markets/rssfeeds/1977021501.cms",)
     cache_minutes: int = 60

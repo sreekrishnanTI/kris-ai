@@ -116,6 +116,15 @@ class TestLoggingSubsystem(unittest.TestCase):
         root_logger = get_logger(ROOT_LOGGER_NAME)
         self.assertEqual(root_logger.name, ROOT_LOGGER_NAME)
 
+    def test_test_suite_uses_temporary_log_directory(self) -> None:
+        """Verify test runs redirect default logging away from real data/logs/kris.log."""
+        import app.core.logging as logging_mod
+
+        real_default = logging_mod.PROJECT_ROOT / "data" / "logs" / "kris.log"
+        self.assertNotEqual(logging_mod.DEFAULT_LOG_FILE.resolve(), real_default.resolve())
+        logger = setup_logging(settings=Settings(), force_reconfigure=True)
+        self.assertIsNotNone(logger)
+
 
 if __name__ == "__main__":
     unittest.main()
