@@ -240,6 +240,21 @@ def create_agent(settings: Optional[Settings] = None) -> Agent:
             provider=research_provider(provider, os.getenv("KRIS_RESEARCH_MODEL", "").strip()),
             limits=ResearchLimits.from_env(),
         )
+    # Daily Digest: morning and on-demand curated digest (market, tech, AI, education, custom topics)
+    from app.digest import DigestConfig, DigestOrchestrator, DigestStore
+
+    digest_config = DigestConfig.from_env()
+    if digest_config.enabled:
+        if settings.memory_backend.lower() == "sqlite":
+            digest_db = str(Path(db_path).parent / "kris_digest.db")
+        else:
+            digest_db = ":memory:"
+        digest_store = DigestStore(db_path=digest_db)
+        agent.digest = DigestOrchestrator(config=digest_config, store=digest_store)
+        agent.digest.trigger_background_preparation()
+    else:
+        agent.digest = None
+
     # Uploads only make sense when the document tools that read them exist
     agent.uploads_dir = uploads_dir if documents_enabled else None
     return agent

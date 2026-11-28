@@ -6,13 +6,17 @@ No model is involved, so the briefing is instant and always matches the data.
 from __future__ import annotations
 
 import datetime as dt
-from typing import Optional
+from typing import Any, Optional
 
 from app.personal.store import PersonalStore
 from app.personal.timeparse import describe_repeat
 
 
-def build_briefing(store: PersonalStore, now: Optional[dt.datetime] = None) -> str:
+def build_briefing(
+    store: PersonalStore,
+    now: Optional[dt.datetime] = None,
+    digest_service: Optional[Any] = None,
+) -> str:
     now = now or dt.datetime.now()
     greeting = "Good morning" if now.hour < 12 else "Good afternoon" if now.hour < 17 else "Good evening"
     end_of_day = dt.datetime.combine(now.date(), dt.time.max).isoformat()
@@ -41,4 +45,19 @@ def build_briefing(store: PersonalStore, now: Optional[dt.datetime] = None) -> s
         lines.append(f"\nOther open to-dos: {other}.")
     if not (reminders or todos):
         lines.append("\nNothing scheduled today and your to-do list is empty.")
+
+    if digest_service is not None and getattr(digest_service, "config", None) and digest_service.config.enabled:
+        lines.append("\n" + "=" * 30 + "\n--- DAILY DIGEST ---")
+        if digest_service.store.is_fresh(digest_service.config.cache_minutes):
+            latest = digest_service.store.get_latest_digest()
+            if latest:
+                lines.append(latest.format_text(max_per_section=2))
+            else:
+                lines.append("Digest is being prepared - type /digest")
+        else:
+            lines.append("Digest is being prepared - type /digest")
+            # Trigger non-blocking background fetch if orchestrator supports it
+            if hasattr(digest_service, "trigger_background_preparation"):
+                digest_service.trigger_background_preparation()
+
     return "\n".join(lines)

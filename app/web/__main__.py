@@ -60,7 +60,7 @@ def main() -> None:
         show_reminder_popup(agent.personal_store, reminder)
 
     def on_briefing() -> None:
-        text = build_briefing(agent.personal_store)
+        text = build_briefing(agent.personal_store, digest_service=getattr(agent, "digest", None))
         app.push_briefing(text)
         show_desktop_popup("KRIS - your day", text)
 

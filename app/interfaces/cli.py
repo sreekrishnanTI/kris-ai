@@ -97,7 +97,7 @@ class CLI:
         """Show the daily briefing in the terminal and as a desktop popup."""
         from app.personal import build_briefing, show_desktop_popup
 
-        text = build_briefing(self._personal)
+        text = build_briefing(self._personal, digest_service=getattr(self._agent, "digest", None))
         self._output_fn("\n" + text + "\n")
         show_desktop_popup("KRIS - your day", text)
 
@@ -241,7 +241,8 @@ class CLI:
             elif cmd == "/today":
                 from app.personal import build_briefing
 
-                out("\n" + build_briefing(store) + "\n\nOpen to-dos:\n" + "\n".join(fmt_todos(store.list_todos())) + "\n")
+                briefing = build_briefing(store, digest_service=getattr(self._agent, "digest", None))
+                out("\n" + briefing + "\n\nOpen to-dos:\n" + "\n".join(fmt_todos(store.list_todos())) + "\n")
             elif cmd == "/pc":
                 if sys.platform != "win32":
                     out("\n/pc works on Windows only.\n")
@@ -499,6 +500,12 @@ class CLI:
             "  /docs [name]              - List documents Kris can read",
             "  Then ask e.g. 'summarise my rental agreement' or 'which document mentions insurance?'",
             "",
+            "DAILY DIGEST (when KRIS_DIGEST_ENABLED=true):",
+            "  /digest                   - Show today's digest (uses cache if fresh)",
+            "  /digest refresh           - Fetch latest news and market updates immediately",
+            "  /digest <n>               - View full summary and link for item number <n>",
+            "  /research <n>             - Run deep research on digest item number <n>",
+            "",
             "RESEARCH (when KRIS_RESEARCH_ENABLED=true):",
             "  Ask e.g. 'find research papers on ...' - answers cite sources as [1], [2] with links",
             "  /research <question>      - Deep research: plans searches, reads sources, cited answer",
@@ -574,11 +581,54 @@ class CLI:
         elif cmd in {"/sources", "/research_history"}:
             return self._handle_research_command(cmd, arg)
 
+        elif cmd == "/digest":
+            digest_service = getattr(self._agent, "digest", None)
+            if digest_service is None or not getattr(digest_service, "config", None) or not digest_service.config.enabled:
+                self._output_fn("\nDaily Digest is off. Add KRIS_DIGEST_ENABLED=true to the .env file and restart Kris.\n")
+                return True
+            if not arg:
+                text = digest_service.get_digest(force_refresh=False)
+                self._output_fn("\n" + text + "\n")
+            elif arg.lower() == "refresh":
+                self._output_fn("\nRefreshing Daily Digest...\n")
+                text = digest_service.get_digest(force_refresh=True)
+                self._output_fn("\n" + text + "\n")
+            elif arg.isdigit():
+                item = digest_service.get_item(int(arg))
+                if item is None:
+                    self._output_fn(f"\nItem {arg} not found in the current digest.\n")
+                else:
+                    lines = [
+                        f"\nItem {item.number}. {item.title}",
+                        f"Source: {item.source_name}",
+                        f"Link:   {item.url}",
+                    ]
+                    if item.summary:
+                        lines.append(f"\n{item.summary}")
+                    lines.append(f"\nTip: type /research {item.number} to research this topic.\n")
+                    self._output_fn("\n".join(lines))
+            else:
+                self._output_fn("\nUsage: /digest | /digest refresh | /digest <item_number>\n")
+            return True
+
         elif cmd == "/research":
             if not arg:
-                self._output_fn("\nUsage: /research <question>   e.g. /research how do solid-state batteries work\n")
+                self._output_fn("\nUsage: /research <question>   e.g. /research how do solid-state batteries work\n"
+                                "       /research <n>          e.g. /research 3 (researches digest item 3)\n")
                 return True
-            response = self._agent.run_research(arg, progress=lambda line: self._output_fn(f"  ... {line}"))
+            target_question = arg
+            if arg.isdigit():
+                digest_service = getattr(self._agent, "digest", None)
+                if digest_service is not None:
+                    item = digest_service.get_item(int(arg))
+                    if item is not None:
+                        clean_title = " ".join(item.title.split())[:200]
+                        target_question = f"News headline from digest item {arg} (from a news feed): {clean_title}"
+                        self._output_fn(f"\nResearching digest item {arg}: {clean_title}\n")
+                    else:
+                        self._output_fn(f"\nItem {arg} not found in the current digest.\n")
+                        return True
+            response = self._agent.run_research(target_question, progress=lambda line: self._output_fn(f"  ... {line}"))
             if response.success:
                 self._output_fn("\n" + response.content + "\n")
             else:

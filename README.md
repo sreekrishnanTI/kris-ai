@@ -365,6 +365,30 @@ Add `KRIS_RESEARCH_ENABLED=true` to `.env` and restart Kris. Then paste a link, 
   only the read-only research tools are used. The answer is written by the chat model (`AI_MODEL`), or by
   `KRIS_RESEARCH_MODEL` if set. On a laptop GPU a run takes about one to three minutes.
 
+### 5h. Daily Digest (morning and on-demand curated digest)
+
+Add `KRIS_DIGEST_ENABLED=true` to `.env` and restart Kris.
+
+Every morning (at your `KRIS_BRIEFING_TIME`, default 08:00) and on demand via `/digest`, Kris prepares a curated briefing with:
+1. **Stock Market:** Nifty 50 and Sensex levels and daily change, plus watchlist symbols. Always labeled *"Information only - not investment advice"*, data time, and market status. Set `KRIS_DIGEST_MARKET=yahoo` to enable live chart quotes (note: Yahoo chart endpoint is an unofficial public API whose terms do not clearly permit automated use). When set to `off` (the default) or on network failure, market headlines from financial news RSS feeds are shown instead.
+2. **Tech News:** Headlines and summaries from Ars Technica and The Verge.
+3. **AI & Research:** Latest papers from arXiv (`cs.AI`, `cs.CL`).
+4. **Education News:** Educational headlines from The Hindu and The Indian Express.
+5. **Custom Topics:** Google News RSS queries configured in `KRIS_DIGEST_TOPICS` (e.g. `Kochi, AI`). Note: Google News RSS links go through `news.google.com` redirects.
+
+**Commands in terminal and web chat:**
+- `/digest`: Shows today's full digest (uses cache if fresh; cache duration configurable via `KRIS_DIGEST_CACHE_MINUTES`, default 60 minutes).
+- `/digest refresh`: Forces an immediate re-fetch of all feeds and market quotes.
+- `/digest <n>`: Shows the full summary, source, and link for item number `<n>`.
+- `/research <n>`: Runs the deep research pipeline (`/research`) directly on item `<n>`'s title.
+
+**Security and architecture guarantees:**
+- Numbers are displayed as `"item 3"` or `"3."` (never brackets `[3]`, which are reserved for research citations).
+- All fetching runs through `SafeFetcher` with SSRF guards and XML entity expansion defense (feeds containing `<!DOCTYPE` or `<!ENTITY` are strictly rejected before parsing).
+- Feed text is strictly untrusted data, never prompt instructions.
+- Morning briefing fetches run asynchronously in a background thread with an overall 30s cap and 8s per-feed timeout so reminders and to-dos are never delayed. If no digest snapshot is cached yet, the briefing displays *"Digest is being prepared - type /digest"*.
+- Snapshots and items are persisted locally in `data/kris_digest.db`.
+
 ### 5e. Use Kris from your phone (home Wi-Fi, off by default)
 
 1. On the PC, double-click **`Set Kris phone password.bat`** and choose a password (at least 8 characters).

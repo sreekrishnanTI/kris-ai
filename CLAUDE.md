@@ -40,6 +40,14 @@ tested phases. Each phase/step ends with a report in `docs/` and waits for his e
 - OpenClaw 2026.2.13 is also installed (`~/.openclaw`); its Telegram bot is open to anyone (`dmPolicy=open`,
   `allowFrom=*`). User was warned; not changed. Don't let KRIS send commands to OpenClaw.
 - Full suite on the Windows venv (2026-11-26): 796 tests OK, 1 skipped (live Gemini), Git tests included.
+- **Phase 8 Step 1 done (2026-11-27): Daily Digest** — `docs/PHASE_8_STEP_1_REPORT.md`.
+  - Package `app/digest/`: RSS 2.0 & Atom parser with `<!DOCTYPE`/`<!ENTITY` rejection (`feeds.py`), market fetcher with Yahoo quotes or RSS fallback and mandatory investment advice disclaimers (`market.py`), SQLite snapshot caching in `data/kris_digest.db` (`store.py`), and `DigestOrchestrator` (`orchestrator.py`).
+  - Attached to agent as `agent.digest` in `app/main.py` (only when enabled); `app/core/agent.py` only closes its store.
+  - Commands `/digest`, `/digest refresh`, `/digest <n>`, and `/research <n>`.
+  - Integrated into morning briefing (top 2 items per section from cache; non-blocking background thread prep).
+  - Review fixes applied (time cap, store lock, web briefing, marked headlines). Full suite on Windows venv
+    (2026-11-28): 821 tests OK, 1 skipped. Not yet live-checked.
+  - Workflow: Claude decides/reviews and writes prompts; Antigravity implements.
 
 ## Longer roadmap (agreed in chat, not started)
 Research Mode steps 3–7 → Claude API as optional "cloud brain" (`/deep`, ask before sending, never train on its

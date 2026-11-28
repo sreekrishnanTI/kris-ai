@@ -175,6 +175,21 @@ class KrisWebApp:
             reply = (self.phone_access.command(text[len("/phone"):]) if self.phone_access is not None
                      else "Phone access is only available in the Kris web app.")
             return {"ok": True, "reply": reply, "model": "command"}
+        if text.split(maxsplit=1)[0].lower() == "/digest":
+            parts = text.split(maxsplit=1)
+            arg = parts[1].strip().lower() if len(parts) > 1 else ""
+            if arg == "refresh":
+                digest_service = getattr(self.agent, "digest", None)
+                if digest_service is not None and getattr(digest_service, "config", None) and digest_service.config.enabled:
+                    # If cache has something, start background preparation and return immediately
+                    if digest_service.store.get_latest_digest() is not None:
+                        digest_service.trigger_background_preparation()
+                        return {
+                            "ok": True,
+                            "reply": "Refreshing in the background - type /digest in a minute",
+                            "model": "command",
+                        }
+            return {"ok": True, "reply": self._run_command(text), "model": "command"}
         if text.split(maxsplit=1)[0].lower() == "/research":
             return self._research(text[len("/research"):].strip(), on_token)
         if text.startswith("/") or text.lower() == "help":
@@ -198,10 +213,20 @@ class KrisWebApp:
     def _research(self, question: str, on_token: Optional[Callable[[str], None]]) -> dict[str, Any]:
         """/research runs the research pipeline; progress lines are streamed and the answer replaces them."""
         if not question:
-            return {"ok": True, "reply": "Usage: /research <question>", "model": "command"}
+            return {"ok": True, "reply": "Usage: /research <question> or /research <digest_item_number>", "model": "command"}
+        target_question = question
+        if question.isdigit():
+            digest_service = getattr(self.agent, "digest", None)
+            if digest_service is not None:
+                item = digest_service.get_item(int(question))
+                if item is not None:
+                    clean_title = " ".join(item.title.split())[:200]
+                    target_question = f"News headline from digest item {question} (from a news feed): {clean_title}"
+                else:
+                    return {"ok": True, "reply": f"Item {question} not found in the current digest.", "model": "command"}
         progress = (lambda line: on_token(f"{line}\n")) if on_token is not None else None
         with self._agent_lock:
-            response = self.agent.run_research(question, progress=progress)
+            response = self.agent.run_research(target_question, progress=progress)
             model = getattr(getattr(self.agent, "research_orchestrator", None), "provider", None)
         if response.success:
             return {"ok": True, "reply": response.content, "model": getattr(model, "model", "") or "research"}
@@ -279,7 +304,7 @@ class KrisWebApp:
     def briefing(self) -> dict[str, Any]:
         from app.personal import build_briefing
 
-        return {"text": build_briefing(self.store)}
+        return {"text": build_briefing(self.store, digest_service=getattr(self.agent, "digest", None))}
 
     def render_page(self, phone: bool = False) -> bytes:
         page = PAGE_PATH.read_text(encoding="utf-8").replace(TOKEN_PLACEHOLDER, self.token)
