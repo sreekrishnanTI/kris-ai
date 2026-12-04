@@ -307,6 +307,92 @@ class CLI:
             out(f"\nCould not read the research database: {exc}\n")
         return True
 
+    def _handle_cloud_command(self, cmd: str, arg: str) -> bool:
+        """/deep <question> and /cloud: explicit confirmation-gated cloud queries and status."""
+        from app.cloud import CLOUD_ENABLE_INSTRUCTIONS, CloudConfig, CloudLog, record_cloud_turn
+        from app.providers.base import InvalidRequestError
+
+        out = self._output_fn
+        cloud = getattr(self._agent, "cloud", None)
+
+        if cmd == "/cloud":
+            if cloud is not None:
+                lines = [
+                    "CLOUD BRAIN STATUS:",
+                    "  Status:   enabled",
+                    f"  Label:    {cloud.config.name}",
+                    f"  Model:    {cloud.config.model}",
+                    f"  Base URL: {cloud.config.base_url}",
+                    f"  Timeout:  {cloud.config.timeout:g}s",
+                    f"  History:  up to {cloud.config.history_messages} recent chat messages",
+                ]
+                entries = cloud.log.recent(10)
+            else:
+                _, env_reason, summary = CloudConfig.inspect_env()
+                reason = getattr(self._agent, "cloud_reason", None) or env_reason
+                lines = [
+                    "CLOUD BRAIN STATUS:",
+                    f"  Status:   {reason}",
+                    f"  Label:    {summary['label']}",
+                    f"  Model:    {summary['model']}",
+                    f"  Base URL: {summary['base_url']}",
+                ]
+                entries = CloudLog().recent(10)
+
+            lines.append("\nRecent cloud sends (last 10):")
+            if not entries:
+                lines.append("  (none)")
+            else:
+                for e in entries:
+                    status = "ok" if e.get("ok") else f"error: {e.get('error', 'failed')}"
+                    lines.append(
+                        f"  {e.get('time', '')}  {e.get('label', '')}/{e.get('model', '')}  "
+                        f"{e.get('purpose', 'deep')}  {e.get('chars', 0)} chars  "
+                        f"hist={e.get('history', 0)}  {status}"
+                    )
+            out("\n" + "\n".join(lines) + "\n")
+            return True
+
+        # /deep <question>
+        if cloud is None:
+            reason = getattr(self._agent, "cloud_reason", None)
+            msg = CLOUD_ENABLE_INSTRUCTIONS
+            if reason and "KRIS_CLOUD_ENABLED=false" not in reason:
+                msg = f"Cloud brain is off ({reason}).\n\n{CLOUD_ENABLE_INSTRUCTIONS}"
+            out(f"\n{msg}\n")
+            return True
+
+        if not arg:
+            out("\nUsage: /deep <question>   e.g. /deep compare two SQLite indexing strategies\n")
+            return True
+
+        try:
+            req_id, _msgs, preview = cloud.prepare_deep(arg, self._agent.memory.get_messages())
+        except InvalidRequestError as exc:
+            out(f"\n{exc}\n")
+            return True
+
+        out("\n" + preview.format_text())
+        try:
+            reply_choice = self._input_fn("Send to cloud? [y/N]: ")
+        except (EOFError, KeyboardInterrupt):
+            reply_choice = "n"
+
+        if reply_choice.strip().lower() not in {"y", "yes"}:
+            cloud.pending.cancel(req_id)
+            out("\nCancelled.\n")
+            return True
+
+        ok, content, used_preview, orig_q = cloud.execute_pending(req_id)
+        if ok and used_preview is not None:
+            prefixed = record_cloud_turn(
+                self._agent, orig_q, content, used_preview.label, used_preview.model
+            )
+            out(f"\n{prefixed}\n")
+        else:
+            out(f"\nCloud error: {content}\n")
+        return True
+
     @property
     def agent(self) -> Agent:
         """Read-only access to the orchestrated Agent instance."""
@@ -512,6 +598,10 @@ class CLI:
             "  /sources [id]             - Sources of the last research answer (or of research #id)",
             "  /research_history         - Recent research questions and their ids",
             "",
+            "CLOUD BRAIN (when KRIS_CLOUD_ENABLED=true):",
+            "  /deep <question>          - Preview and confirm sending one question to the cloud model",
+            "  /cloud                    - Show cloud status and last 10 cloud send log entries",
+            "",
             "PLANNING COMMANDS:",
             "  /plan <task description>  - Create and preview a new development plan",
             "  /plans                    - List all active plans and their statuses",
@@ -547,6 +637,12 @@ class CLI:
                 secrets.append(api_key.strip())
         except Exception:
             pass
+        try:
+            cloud_key = getattr(getattr(getattr(self._agent, "cloud", None), "config", None), "api_key", None)
+            if cloud_key and isinstance(cloud_key, str) and len(cloud_key.strip()) >= 6:
+                secrets.append(cloud_key.strip())
+        except Exception:
+            pass
         return secrets
 
     def _format_command_error(self, prefix: str, exc: Any) -> None:
@@ -580,6 +676,9 @@ class CLI:
 
         elif cmd in {"/sources", "/research_history"}:
             return self._handle_research_command(cmd, arg)
+
+        elif cmd in {"/deep", "/cloud"}:
+            return self._handle_cloud_command(cmd, arg)
 
         elif cmd == "/digest":
             digest_service = getattr(self._agent, "digest", None)

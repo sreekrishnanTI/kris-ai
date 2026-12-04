@@ -188,6 +188,24 @@
                              border-radius: 2px; background: var(--critical); vertical-align: 0; }
   .msg.stopped { align-self: flex-start; font-size: 12.5px; color: var(--text-3); padding: 2px 4px; }
 
+  /* Cloud brain: amber = "look again" - this text would leave the PC */
+  .cloud-card { align-self: flex-start; max-width: min(620px, 92%); border: 1px solid rgba(245,158,11,.38);
+                background: linear-gradient(180deg, rgba(245,158,11,.07), rgba(245,158,11,.02)); border-radius: 16px; padding: 16px 18px; }
+  .cloud-card h3 { margin: 0 0 4px; font-size: 15px; font-weight: 600; }
+  .cloud-card .sub { font-size: 12.5px; color: var(--text-2); }
+  .cloud-card blockquote { margin: 10px 0; padding: 8px 12px; border-left: 3px solid var(--line-3); background: rgba(255,255,255,.03);
+                           border-radius: 0 8px 8px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .cloud-card details { font-size: 12.5px; color: var(--text-2); margin: 6px 0 10px; }
+  .cloud-card details summary { cursor: pointer; }
+  .cloud-card details p { margin: 6px 0 0; padding-left: 10px; border-left: 2px solid var(--line-2); }
+  .cloud-card .safe { font-size: 12px; color: var(--text-3); margin: 6px 0 12px; }
+  .cloud-card .actions { display: flex; gap: 10px; flex-wrap: wrap; }
+  .cloud-card .go { border: 0; border-radius: 10px; padding: 8px 16px; font-weight: 600; color: #121212; cursor: pointer;
+                    background: linear-gradient(135deg, #fbbf24, #f59e0b); }
+  .cloud-card .no { border: 1px solid var(--line-2); border-radius: 10px; padding: 8px 16px; color: var(--text); background: transparent; cursor: pointer; }
+  .cloud-card button:disabled { opacity: .5; cursor: default; }
+  .cloud-card .result { margin-top: 10px; font-size: 12.5px; color: var(--text-3); }
+
   /* Today panel */
   aside { border-left: 1px solid var(--line); overflow-y: auto; padding: 20px 18px; display: flex; flex-direction: column; gap: 16px; }
   aside .card { padding: 16px; }
@@ -721,6 +739,7 @@ async function send(spoken) {
   try {
     const r = await chatStream(sent ? { message: text, attachment: sent.stored } : { message: text }, thinking);
     if (r.ok && r.digest) renderDigest(r.digest);
+    else if (r.ok && r.cloud_confirm) renderCloudConfirm(r.cloud_confirm);
     else if (r.ok) {
       addMessage(r.model === "command" ? "assistant command" : "assistant", r.reply, shortModel(r.model));
       if (spoken === true) speak(r.reply);
@@ -737,6 +756,55 @@ async function send(spoken) {
     input.focus();
     refreshToday();
   }
+}
+
+/* ---- Cloud brain (/deep): nothing leaves this PC until "Send to cloud" is pressed ---- */
+function renderCloudConfirm(c) {
+  const card = el("div", "cloud-card");
+  card.append(el("h3", null, "Send this question to the cloud?"),
+              el("div", "sub", c.label + " · " + c.model + " · " + c.chars + " characters"));
+  card.appendChild(el("blockquote", null, c.question || ""));
+  const included = c.included || [];
+  if (included.length) {
+    const d = el("details");
+    d.appendChild(el("summary", null, "Also sends " + included.length + " earlier chat message" + (included.length > 1 ? "s" : "")));
+    included.forEach((m) => d.appendChild(el("p", null, (m.role === "user" ? "You: " : "Kris: ") + m.text)));
+    card.appendChild(d);
+  } else card.appendChild(el("div", "sub", "No earlier messages are included."));
+  card.appendChild(el("div", "safe", "Never sent: your files and documents, notes, reminders, to-dos, saved memory, or anything a tool read."));
+  const actions = el("div", "actions");
+  const go = el("button", "go", "Send to cloud"), no = el("button", "no", "Cancel");
+  go.type = no.type = "button";
+  const result = el("div", "result");
+  const finish = (text) => { go.disabled = no.disabled = true; result.textContent = text; };
+  no.onclick = async () => {
+    finish("Cancelled. Nothing was sent.");
+    await api("/api/cloud/cancel", { id: c.id }).catch(() => {});
+  };
+  go.onclick = async () => {
+    if (busy) return;
+    finish("Sent to " + c.label + " · " + c.model + ".");
+    setBusy(true);
+    const thinking = el("div", "thinking", "Waiting for " + c.label);
+    log.appendChild(thinking); log.scrollTop = log.scrollHeight;
+    try {
+      const r = await api("/api/cloud/confirm", { id: c.id });
+      if (r.ok) addMessage("assistant", r.reply, "Kris · cloud · " + r.model);
+      else if (r.stopped) { log.appendChild(el("div", "msg stopped", "■ " + r.error)); result.textContent = "Stopped."; }
+      else addMessage("error", r.error);
+    } catch (e) {
+      addMessage("error", "Could not reach Kris: " + e.message);
+    } finally {
+      thinking.remove();
+      setBusy(false);
+      log.scrollTop = log.scrollHeight;
+    }
+  };
+  actions.append(go, no);
+  card.append(actions, result);
+  log.appendChild(card);
+  log.scrollTop = log.scrollHeight;
+  go.focus();
 }
 
 /* ---- Voice: recorded here, turned into text by Whisper on this PC, never sent anywhere else ---- */

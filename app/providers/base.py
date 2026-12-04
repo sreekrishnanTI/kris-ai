@@ -50,6 +50,11 @@ class ProviderUnavailableError(ProviderError):
     pass
 
 
+class ProviderAuthenticationError(ProviderUnavailableError):
+    """Raised when the AI provider rejects authentication credentials (HTTP 401/403)."""
+    pass
+
+
 class ProviderTimeoutError(ProviderUnavailableError):
     """Raised when an AI provider request times out.
 

@@ -60,6 +60,11 @@ tested phases. Each phase/step ends with a report in `docs/` and waits for his e
   - Google News topic items split trailing `" - Publisher"` into `source_name` and drop empty/title-repeating summaries.
   - Test suite logs redirected to a temporary directory in `tests/__init__.py` so `data/logs/kris.log` stays clean.
   - Full suite on Windows venv: 843 tests OK, 1 skipped.
+- **Phase 9 Step 1 done (2026-12-03): Optional Cloud Brain (`/deep`, `/cloud`)** — `docs/PHASE_9_STEP_1_REPORT.md`. Reviewed: tool turns never sent, web confirm card added; 872 tests OK.
+  - `OpenAICompatibleProvider` (`app/providers/openai_compat_provider.py`) using stdlib `urllib` with SSE streaming (`stops_stream`), `ProviderAuthenticationError` (`401`/`403`), `429` `Retry-After`, `5xx` single retry, `https://` or local-only `http://`, and explicit model check (refuses empty/`auto`).
+  - Package `app/cloud/` (`context.py`, `pending.py`, `log.py`, `service.py`): confirmation-gated `/deep`, exclusions for attachments/documents/tools/memory/notes/reminders/to-dos, 5-minute single-use pending store (max 5), metadata-only `data/logs/cloud_sends.jsonl`.
+  - Wired into `app/main.py` (`agent.cloud`, off by default), `app/interfaces/cli.py` (`/deep`, `/cloud`, `/help`), `app/web/server.py` (`/deep` preview, `/api/cloud/confirm`, `/api/cloud/cancel`, `/api/stop`), and `.env.example`.
+  - Full suite on Windows venv: 868 tests OK, 1 skipped (live Gemini).
 
 ## Longer roadmap (agreed in chat, not started)
 Research Mode steps 3–7 → Claude API as optional "cloud brain" (`/deep`, ask before sending, never train on its

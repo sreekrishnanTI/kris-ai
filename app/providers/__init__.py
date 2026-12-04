@@ -9,6 +9,7 @@ from app.providers.base import (
     InvalidRequestError,
     Message,
     MessageRole,
+    ProviderAuthenticationError,
     ProviderError,
     ProviderRateLimitError,
     ProviderResponse,
@@ -21,6 +22,7 @@ from app.providers.base import (
 from app.providers.gemini_provider import GeminiProvider
 from app.providers.mock_provider import MockProvider
 from app.providers.ollama_provider import OllamaProvider
+from app.providers.openai_compat_provider import OpenAICompatibleProvider
 from app.providers.router import ProviderRouter, get_provider
 
 __all__ = [
@@ -32,6 +34,8 @@ __all__ = [
     "MessageRole",
     "MockProvider",
     "OllamaProvider",
+    "OpenAICompatibleProvider",
+    "ProviderAuthenticationError",
     "ProviderError",
     "ProviderRateLimitError",
     "ProviderResponse",

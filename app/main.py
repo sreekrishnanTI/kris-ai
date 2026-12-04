@@ -255,6 +255,10 @@ def create_agent(settings: Optional[Settings] = None) -> Agent:
     else:
         agent.digest = None
 
+    # Optional Cloud Brain (/deep): only built when KRIS_CLOUD_ENABLED=true and config is valid
+    from app.cloud import create_cloud_service
+    agent.cloud, agent.cloud_reason = create_cloud_service(settings=settings)
+
     # Uploads only make sense when the document tools that read them exist
     agent.uploads_dir = uploads_dir if documents_enabled else None
     return agent

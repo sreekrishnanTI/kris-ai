@@ -247,6 +247,8 @@ class KrisWebApp:
              on_token: Optional[Callable[[str], None]] = None) -> dict[str, Any]:
         """One chat turn. With on_token, the reply's text is also passed on piece by piece as it is written."""
         text = message.strip()
+        if attachment and (text.split(maxsplit=1) or [""])[0].lower() == "/deep":
+            return {"ok": False, "error": "Cloud brain (/deep) cannot access attached files. Use normal chat with the local model."}
         if not attachment and len(text) > LONG_MESSAGE_CHARS and not text.startswith("/"):
             if self.uploads_dir is None:
                 return {"ok": False, "error": "Message too long. Please send it in smaller parts."}
@@ -290,6 +292,8 @@ class KrisWebApp:
             return result
         if text.split(maxsplit=1)[0].lower() == "/research":
             return self._research(text[len("/research"):].strip(), on_token)
+        if text.split(maxsplit=1)[0].lower() == "/deep":
+            return self._deep(text[len("/deep"):].strip())
         if text.startswith("/") or text.lower() == "help":
             return {"ok": True, "reply": self._run_command(text), "model": "command"}
 
@@ -364,6 +368,75 @@ class KrisWebApp:
         if response.success:
             return {"ok": True, "reply": response.content, "model": getattr(model, "model", "") or "research"}
         return {"ok": False, "error": response.error or "Unknown error."}
+
+    def _deep(self, question: str) -> dict[str, Any]:
+        """/deep <question>: build sanitized preview and return confirmation card data without sending."""
+        from app.cloud import CLOUD_ENABLE_INSTRUCTIONS
+        from app.cloud.context import history_preview
+        from app.providers.base import InvalidRequestError
+
+        cloud = getattr(self.agent, "cloud", None)
+        if cloud is None:
+            reason = getattr(self.agent, "cloud_reason", None)
+            msg = CLOUD_ENABLE_INSTRUCTIONS
+            if reason and "KRIS_CLOUD_ENABLED=false" not in reason:
+                msg = f"Cloud brain is off ({reason}).\n\n{CLOUD_ENABLE_INSTRUCTIONS}"
+            return {"ok": True, "model": "command", "reply": msg}
+        if not question:
+            return {"ok": True, "model": "command", "reply": "Usage: /deep <question>"}
+
+        try:
+            with self._agent_lock:
+                req_id, msgs, preview = cloud.prepare_deep(question, self.agent.memory.get_messages())
+        except InvalidRequestError as exc:
+            return {"ok": False, "error": str(exc)}
+
+        return {
+            "ok": True,
+            "model": "command",
+            "reply": preview.format_text(),
+            "cloud_confirm": {
+                "id": req_id,
+                **preview.to_dict(),
+                "question": question,
+                "included": history_preview(msgs[1:-1]),  # the earlier chat messages that would be sent
+            },
+        }
+
+    def cloud_confirm(self, req_id: str) -> dict[str, Any]:
+        """Execute a confirmed /deep request once; Stop button cancels it cleanly."""
+        from app.cloud import record_cloud_turn
+
+        cloud = getattr(self.agent, "cloud", None)
+        if cloud is None:
+            return {"ok": False, "error": "Cloud brain is off."}
+
+        with self._agent_lock, self._stoppable() as stop:
+            checked_provider = _StopCheckProvider(cloud.provider, stop.event, _StopRequested)
+            try:
+                ok, content, preview, orig_q = cloud.execute_pending(
+                    req_id,
+                    provider=checked_provider,
+                    on_token=stop.wrap_tokens(lambda _piece: None),
+                )
+            except _StopRequested:
+                return STOPPED_RESULT
+
+            if ok and preview is not None:
+                record_cloud_turn(self.agent, orig_q, content, preview.label, preview.model)
+                return {
+                    "ok": True,
+                    "reply": content,
+                    "model": f"{preview.label} · {preview.model}",
+                }
+            return {"ok": False, "error": content}
+
+    def cloud_cancel(self, req_id: str) -> dict[str, Any]:
+        """Cancel a pending /deep confirmation request."""
+        cloud = getattr(self.agent, "cloud", None)
+        if cloud is None:
+            return {"ok": False, "error": "Cloud brain is off."}
+        return {"ok": True, "cancelled": cloud.pending.cancel(req_id)}
 
     def _run_command(self, text: str) -> str:
         """Reuse the CLI's command handling so /today, /remind, /status ... work identically."""
@@ -790,6 +863,18 @@ def make_handler(app: KrisWebApp, port: int, phone: Any = None) -> type[BaseHTTP
                     self._json(HTTPStatus.OK, app.snooze_reminder(int(match.group(1))))
                 elif path == "/api/stop":
                     self._json(HTTPStatus.OK, app.stop())
+                elif path == "/api/cloud/confirm":
+                    req_id = data.get("id")
+                    if not isinstance(req_id, str) or not req_id.strip():
+                        self._json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "'id' must be a string."})
+                        return
+                    self._json(HTTPStatus.OK, app.cloud_confirm(req_id.strip()))
+                elif path == "/api/cloud/cancel":
+                    req_id = data.get("id")
+                    if not isinstance(req_id, str) or not req_id.strip():
+                        self._json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "'id' must be a string."})
+                        return
+                    self._json(HTTPStatus.OK, app.cloud_cancel(req_id.strip()))
                 elif path == "/api/speak":
                     self._handle_speak(data)
                 else:
