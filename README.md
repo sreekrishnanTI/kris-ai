@@ -391,6 +391,10 @@ Every morning (at your `KRIS_BRIEFING_TIME`, default 08:00) and on demand via `/
 
 ### 5i. Look and feel (web app and phone)
 
+**⏻ menu (top right):** **New chat** (Kris forgets the current conversation; saved history is kept),
+**Restart Kris** (reloads `.env` settings and code updates; the page reconnects by itself) and **Turn off Kris**
+(only on the PC itself; start again with `Start Kris.bat`).
+
 The web page uses an ash-black theme with soft white-to-grey light and slow, subtle motion (it stops if your
 system asks for reduced motion). **Colour always means something:**
 

@@ -42,6 +42,24 @@ def should_open_browser(no_browser_flag: bool = False) -> bool:
     return True
 
 
+RESTART_EXIT_CODE = 75  # under systemd (Restart=on-failure) a non-zero exit makes the service start again
+
+
+def relaunch(port: int) -> None:
+    """Start a fresh KRIS process after this one has closed its ports (the "Restart" button)."""
+    if os.getenv("INVOCATION_ID"):  # running as a systemd service: let systemd start us again
+        sys.exit(RESTART_EXIT_CODE)
+    import subprocess
+
+    command = [sys.executable, "-m", "app.web", "--no-browser", "--port", str(port)]
+    options: dict = {"cwd": str(PROJECT_ROOT), "close_fds": True}
+    if sys.platform == "win32":
+        options["creationflags"] = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+    else:
+        options["start_new_session"] = True
+    subprocess.Popen(command, **options)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="KRIS AI local web interface")
     parser.add_argument("--port", type=int, default=int(os.getenv("KRIS_WEB_PORT", DEFAULT_PORT)))
@@ -93,6 +111,16 @@ def main() -> None:
     notifier = ReminderNotifier(agent.personal_store, on_due=on_due, on_briefing=on_briefing,
                                 briefing_time=briefing_time_from_env())
     server = create_server(app, args.port)
+    power = {"action": None}
+
+    def on_power(action: str) -> None:
+        """Restart / Turn off from the web page: finish the reply, then stop serving."""
+        import threading
+
+        power["action"] = action
+        threading.Timer(0.5, server.shutdown).start()
+
+    app.on_power = on_power
     notifier.start()
     if should_open_browser(args.no_browser):
         webbrowser.open(url)
@@ -105,6 +133,8 @@ def main() -> None:
         phone.stop()
         server.server_close()
         agent.close()
+    if power["action"] == "restart":
+        relaunch(args.port)
 
 
 if __name__ == "__main__":

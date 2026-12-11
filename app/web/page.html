@@ -188,6 +188,26 @@
                              border-radius: 2px; background: var(--critical); vertical-align: 0; }
   .msg.stopped { align-self: flex-start; font-size: 12.5px; color: var(--text-3); padding: 2px 4px; }
 
+  /* Power menu: red only for "Turn off" (it ends Kris) */
+  details.power { position: relative; flex: none; }
+  details.power summary { list-style: none; cursor: pointer; width: 30px; height: 30px; display: grid; place-items: center;
+                          border-radius: 50%; border: 1px solid var(--line-2); background: var(--bg-2); color: var(--text-2); font-size: 14px; }
+  details.power summary::-webkit-details-marker { display: none; }
+  details.power[open] summary, details.power summary:hover { color: var(--text); border-color: var(--line-3); }
+  .power-list { position: absolute; right: 0; top: 38px; z-index: 30; width: 250px; padding: 6px; border-radius: 14px;
+                background: #1e1e1e; border: 1px solid var(--line-2); box-shadow: 0 16px 40px rgba(0,0,0,.6); animation: rise .2s ease both; }
+  .power-list button { display: block; width: 100%; text-align: left; border: 0; background: transparent; color: var(--text);
+                       padding: 9px 10px; border-radius: 10px; cursor: pointer; font-size: 14px; }
+  .power-list button:hover { background: rgba(255,255,255,.07); }
+  .power-list button small { display: block; font-size: 11.5px; color: var(--text-3); margin-top: 1px; }
+  .power-list button.danger { color: #fca5a5; }
+  .power-list button.danger:hover { background: var(--critical-bg); }
+  .power-list button[hidden] { display: none; }
+  .powerscreen { position: fixed; inset: 0; z-index: 40; display: grid; place-items: center; text-align: center; padding: 24px;
+                 background: rgba(12,12,12,.92); backdrop-filter: blur(6px); }
+  .powerscreen h2 { margin: 0 0 6px; font-size: 20px; }
+  .powerscreen p { margin: 0; color: var(--text-2); }
+
   /* Live mode: blue = listening (information coming in), white = Kris speaking, amber = cloud consent */
   header button.live-open { flex: none; font-size: 12px; font-weight: 600; color: var(--text); background: var(--bg-2);
            border: 1px solid var(--line-2); border-radius: 999px; padding: 4px 12px; cursor: pointer; }
@@ -319,6 +339,14 @@
   <div class="brand"><h1>KRIS</h1><span class="date" id="date"></span></div>
   <span class="pill" id="modelPill" title="Models in use"><i aria-hidden="true"></i><span id="model"></span></span>
   <button class="live-open" id="liveOpen" type="button" title="Talk with Kris hands-free">● Live</button>
+  <details class="power" id="powerMenu">
+    <summary title="New chat, restart, turn off" aria-label="Kris menu">⏻</summary>
+    <div class="power-list">
+      <button type="button" id="pwNew">New chat<small>Kris forgets this conversation; saved history stays</small></button>
+      <button type="button" id="pwRestart">Restart Kris<small>Reloads settings and updates</small></button>
+      <button type="button" id="pwOff" class="danger">Turn off Kris<small>Start again with Start Kris.bat</small></button>
+    </div>
+  </details>
   <select class="voice" id="voiceSel" title="Kris's voice (used when you speak to Kris)" aria-label="Kris's voice"></select>
   <button class="logout" id="logoutBtn" type="button" title="Log out of Kris on this phone" hidden>Log out</button>
 </header>
@@ -1450,6 +1478,53 @@ $("liveType").addEventListener("submit", (e) => {
   liveTurn(t, "text");
 });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !liveEl.hidden && (L.speaking || L.turnBusy)) bargeIn(); });
+
+/* ---- Power menu: New chat, Restart, Turn off ---- */
+function powerScreen(title, text) {
+  const box = el("div", "powerscreen");
+  const inner = el("div");
+  inner.append(el("h2", null, title), el("p", null, text));
+  box.appendChild(inner);
+  document.body.appendChild(box);
+  return inner.lastChild;
+}
+
+async function waitForKris() {
+  const line = powerScreen("Restarting Kris…", "This takes a few seconds. The page reloads by itself.");
+  await new Promise((r) => setTimeout(r, 2500));  // let the old process close first
+  for (let i = 0; i < 90; i++) {
+    try {
+      const res = await fetch("/healthz", { cache: "no-store" });
+      if (res.ok) { location.reload(); return; }
+    } catch (e) { /* still starting */ }
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  line.textContent = "Kris did not come back. Run Start Kris.bat to start it.";
+}
+
+if (PHONE) $("pwOff").hidden = true;  // only on the PC itself, so it can't be locked out remotely
+$("pwNew").onclick = async () => {
+  $("powerMenu").open = false;
+  if (busy) { toastNote("Wait for Kris to finish, or press Stop first."); return; }
+  if (!confirm("Start a new chat? Kris forgets this conversation's context. Saved history is kept.")) return;
+  try { await api("/api/new_chat", {}); showEmpty(); refreshToday(); input.focus(); }
+  catch (e) { addMessage("error", "Could not start a new chat: " + e.message); }
+};
+$("pwRestart").onclick = async () => {
+  $("powerMenu").open = false;
+  if (!confirm("Restart Kris now? Anything Kris is doing stops.")) return;
+  try { await api("/api/power", { action: "restart" }); } catch (e) { addMessage("error", e.message); return; }
+  waitForKris();
+};
+$("pwOff").onclick = async () => {
+  $("powerMenu").open = false;
+  if (!confirm("Turn Kris off? Reminders stop until you start it again with Start Kris.bat.")) return;
+  try { await api("/api/power", { action: "off" }); } catch (e) { addMessage("error", e.message); return; }
+  powerScreen("Kris is off", "To start it again, double-click Start Kris.bat.");
+};
+document.addEventListener("click", (e) => { if (!$("powerMenu").contains(e.target)) $("powerMenu").open = false; });
+
+function toastNote(text) { addMessage("error", text); }
 
 function autosize() { input.style.height = "auto"; input.style.height = Math.min(input.scrollHeight, 160) + "px"; }
 input.addEventListener("input", autosize);

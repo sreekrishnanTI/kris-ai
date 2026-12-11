@@ -231,8 +231,9 @@ def create_agent(settings: Optional[Settings] = None) -> Agent:
         research_ledger=research_ledger,
     )
     # Pick up recent conversation from before a restart
-    from app.memory.conversations import restore_context
-    restore_context(memory, persistent_memory)
+    from app.memory.conversations import parse_time, restore_context
+    # After "New chat" (web page), older turns stay saved but are not put back into the model's context
+    restore_context(memory, persistent_memory, since=parse_time(personal_store.get_meta("new_chat_at")))
     # Reminder and app tools check the model's arguments against the user's own words
     for name in ("add_reminder", "update_reminder", "open_app"):
         reminder_tool = tool_registry.get(name)

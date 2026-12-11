@@ -47,18 +47,28 @@ def recent_turns(persistent_memory: Any, limit: int = 25) -> list[Turn]:
     return turns
 
 
-def restore_context(memory: Any, persistent_memory: Any, now: Optional[dt.datetime] = None) -> int:
-    """Put the last few recent turns back into the model's short-term memory; returns how many."""
+def parse_time(value: Any) -> Optional[dt.datetime]:
+    """A saved timestamp as an aware datetime (naive values are taken as this PC's local time)."""
+    try:
+        moment = dt.datetime.fromisoformat(str(value))
+    except (TypeError, ValueError):
+        return None
+    return moment if moment.tzinfo is not None else moment.astimezone()
+
+
+def restore_context(memory: Any, persistent_memory: Any, now: Optional[dt.datetime] = None,
+                    since: Optional[dt.datetime] = None) -> int:
+    """Put the last few recent turns back into the model's short-term memory; returns how many.
+
+    Turns from before `since` (the last "New chat") are never brought back.
+    """
     now = now or dt.datetime.now(dt.timezone.utc)
     restored = 0
     for turn in recent_turns(persistent_memory, limit=RESTORE_TURNS):
-        try:
-            created = dt.datetime.fromisoformat(turn.created_at)
-        except ValueError:
+        created = parse_time(turn.created_at)
+        if created is None:
             continue
-        if created.tzinfo is None:
-            created = created.astimezone()
-        if now - created > RESTORE_MAX_AGE:
+        if now - created > RESTORE_MAX_AGE or (since is not None and created < since):
             continue
         try:
             user = Message(role=MessageRole.USER, content=turn.user)

@@ -53,6 +53,7 @@ SESSION_COOKIE = "kris_session"
 ATTACHMENT_HINT = "\n\n[Attached file: {path} - read it with read_document]"
 _ATTACHMENT_HINT_RE = re.compile(r"\n\n\[Attached file: (.+?) - read it with read_document\]$")
 HISTORY_TURNS = 25  # earlier turns shown in the chat window when it opens
+NEW_CHAT_KEY = "new_chat_at"  # personal-store meta: time of the last "New chat" (UTC ISO)
 
 
 STOPPED_RESULT = {"ok": False, "stopped": True, "error": "Stopped. Nothing from this message was kept."}
@@ -191,6 +192,8 @@ class KrisWebApp:
         self.speech = speech  # SpeechRecognizer, or None when voice input is not installed
         self.tts = tts  # VoiceSynth, or None: the page then falls back to the browser's local voices
         self.phone_access: Any = None  # PhoneAccess when running as the web app (switch for /phone)
+        # Set by app/web/__main__.py: called with "restart" or "off" after the reply has been sent
+        self.on_power: Optional[Callable[[str], None]] = None
         self.token = token or secrets.token_urlsafe(32)
         self._agent_lock = threading.Lock()  # the Agent is not thread-safe; one turn at a time
         self._stop_event = threading.Event()  # set by the Stop button; checked before each model call
@@ -540,13 +543,17 @@ class KrisWebApp:
 
     def history(self) -> list[dict[str, str]]:
         """Recent conversation, including earlier sessions when they are saved (tool payloads are not shown)."""
-        from app.memory.conversations import recent_turns
+        from app.memory.conversations import parse_time, recent_turns
 
         persistent = getattr(self.agent, "persistent_memory", None)
+        since = parse_time(self.store.get_meta(NEW_CHAT_KEY)) if self.store is not None else None
         with self._agent_lock:
             if persistent is not None:
                 entries = []
                 for turn in recent_turns(persistent, limit=HISTORY_TURNS):
+                    created = parse_time(turn.created_at)
+                    if since is not None and created is not None and created < since:
+                        continue  # before the last "New chat": saved, but not shown here
                     day = _local_day(turn.created_at)
                     entries += [("user", turn.user, day), ("assistant", turn.assistant, day)]
             else:
@@ -619,6 +626,29 @@ class KrisWebApp:
 
         snoozed = self.store.snooze_reminder(reminder_id, SNOOZE_MINUTES)
         return {"ok": True, "when": format_due(snoozed.due_at)} if snoozed else {"ok": False}
+
+    # ---- New chat / Restart / Turn off -----------------------------------------
+    def new_chat(self) -> dict[str, Any]:
+        """Start a fresh conversation: the model forgets the current context. Saved turns stay in memory
+        (and can still be searched); they are just not shown in the chat window or restored after a restart."""
+        with self._agent_lock:
+            self.agent.memory.clear()
+            stamp = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+            if self.store is not None:
+                self.store.set_meta(NEW_CHAT_KEY, stamp)
+        return {"ok": True}
+
+    def power(self, action: str, local: bool) -> dict[str, Any]:
+        """Restart or turn off KRIS. Turning off is only allowed from this PC itself."""
+        if action not in {"restart", "off"}:
+            return {"ok": False, "error": "Unknown action."}
+        if action == "off" and not local:
+            return {"ok": False, "error": "Turning Kris off is only possible on the PC or server itself, "
+                                          "so you can't lock yourself out from another device."}
+        if self.on_power is None:
+            return {"ok": False, "error": "Restart and turn off work only in the Kris web app."}
+        self.on_power(action)
+        return {"ok": True, "action": action}
 
     def briefing(self) -> dict[str, Any]:
         from app.personal import build_briefing
@@ -1156,6 +1186,16 @@ def make_handler(
                     self._json(HTTPStatus.OK, app.cancel_reminder(int(match.group(1))))
                 elif match := _ROUTE_REMINDER_SNOOZE.match(path):
                     self._json(HTTPStatus.OK, app.snooze_reminder(int(match.group(1))))
+                elif path == "/api/new_chat":
+                    self._json(HTTPStatus.OK, app.new_chat())
+                elif path == "/api/power":
+                    action = data.get("action")
+                    if not isinstance(action, str):
+                        self._json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "'action' must be a string."})
+                        return
+                    local = phone is None and self._remote_host() is None  # this PC's own browser
+                    result = app.power(action.strip().lower(), local)
+                    self._json(HTTPStatus.OK if result.get("ok") else HTTPStatus.FORBIDDEN, result)
                 elif path == "/api/stop":
                     self._json(HTTPStatus.OK, app.stop())
                 elif path == "/api/cloud/confirm":

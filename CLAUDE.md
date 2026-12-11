@@ -82,3 +82,4 @@ Research Mode steps 3–7 → Claude API as optional "cloud brain" (`/deep`, ask
 outputs — Anthropic terms forbid that) → wake word / always-listening voice → rich UI answers → rented GPU
 (30B–70B model, songs, images) → self-improvement (daily learning into the library, model upgrade checks, code
 upgrades only with approval) → calendar, email, smart home.
+- **Power menu (2026-12-12, Claude):** ⏻ in the web header: New chat (clears the model context, hides older turns in the chat window and after restarts via personal-store meta `new_chat_at`; saved turns stay), Restart Kris (`/api/power` restart: closes ports, then starts a new detached process, or exits 75 under systemd), Turn off Kris (only from the PC itself, never remotely). Tests: `tests/test_power_menu.py`; 907 tests OK.
