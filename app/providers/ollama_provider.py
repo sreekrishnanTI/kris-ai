@@ -302,6 +302,8 @@ class OllamaProvider(AIProvider):
                     f"Ollama returned invalid JSON: {json_err}"
                 ) from json_err
             except Exception as exc:
+                if getattr(exc, "stops_stream", False):
+                    raise  # Stop pressed while streaming: keep the signal so callers report "stopped"
                 raise ProviderUnavailableError(
                     f"Unexpected Ollama failure: {type(exc).__name__}: {exc}"
                 ) from exc

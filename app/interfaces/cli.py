@@ -605,6 +605,9 @@ class CLI:
             "  /deep <question>          - Preview and confirm sending one question to the cloud model",
             "  /cloud                    - Show cloud status and last 10 cloud send log entries",
             "",
+            "LIVE MODE:",
+            "  /live_history             - List recent Live mode voice/text sessions",
+            "",
             "PLANNING COMMANDS:",
             "  /plan <task description>  - Create and preview a new development plan",
             "  /plans                    - List all active plans and their statuses",
@@ -682,6 +685,27 @@ class CLI:
 
         elif cmd in {"/deep", "/cloud"}:
             return self._handle_cloud_command(cmd, arg)
+
+        elif cmd == "/live_history":
+            live = getattr(self._agent, "live", None)
+            if live is None:
+                self._output_fn("\nLive mode is not available in this session.\n")
+                return True
+            sessions = live.list_sessions(limit=15)
+            if not sessions:
+                self._output_fn("\nNo live sessions yet.\n")
+                return True
+            lines = ["Recent live sessions (newest first):"]
+            for s in sessions:
+                when = (s.started_at or "").replace("T", " ")[:16]
+                title = s.title or "(untitled)"
+                if len(title) > 55:
+                    title = title[:54] + "..."
+                lines.append(
+                    f"  #{s.id}  {when}  {s.brain:<5}  {s.model:<20}  {s.turn_count:>2} msgs  {title}"
+                )
+            self._output_fn("\n" + "\n".join(lines) + "\n")
+            return True
 
         elif cmd == "/digest":
             digest_service = getattr(self._agent, "digest", None)

@@ -71,6 +71,11 @@ tested phases. Each phase/step ends with a report in `docs/` and waits for his e
   - Linux scripts & systemd unit in `scripts/linux/` (LF endings) + `docs/MOVING_KRIS.md`.
   - Tailscale Serve remote access (`KRIS_ALLOWED_HOSTS`, `PhoneAuth` login + `https://` origin check + clear refusal if no password set, loopback unchanged).
   - Full suite on Windows venv: 884 tests OK, 1 skipped (live Gemini).
+- **Phase 11 Step 1 done (2026-12-12): Live mode backend** — `docs/PHASE_11_STEP_1_REPORT.md`. Live panel UI by Claude (hands-free voice loop, sentence-by-sentence speech, barge-in, cloud consent once per session); Ollama stop fix; 898 tests OK. Voice loop not yet tried with a real microphone.
+  - `app/live/store.py` (`LiveStore`, `<KRIS_DATA_DIR>/kris_live.db`, thread-safe SQLite CRUD) and `app/live/service.py` (`LiveService`, isolated live context, local + consented cloud brains with `purpose="live"` metadata logging, incremental `SentenceBuffer` for English + Indic `।`/`॥` without splitting decimals like `3.5`, `KRIS_LIVE_HISTORY_TURNS`, `KRIS_LIVE_SAVE_HISTORY`).
+  - Token- & remote-login-guarded endpoints in `app/web/server.py` (`/api/live/config`, `/api/live/start`, `/api/live/turn/stream` NDJSON + `/api/stop` barge-in, `/api/live/end`, `/api/live/sessions*`).
+  - Wired into `app/main.py` (`agent.live`), `app/core/agent.py` (`close()`), `app/interfaces/cli.py` (`/live_history`), and `.env.example`.
+  - Full suite on Windows venv: 895 tests OK, 1 skipped (live Gemini).
 
 ## Longer roadmap (agreed in chat, not started)
 Research Mode steps 3–7 → Claude API as optional "cloud brain" (`/deep`, ask before sending, never train on its

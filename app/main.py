@@ -273,6 +273,22 @@ def create_agent(settings: Optional[Settings] = None) -> Agent:
         data_dir=data_dir if explicit_data_dir else None,
     )
 
+    # Live Mode: real-time spoken conversations stored separately in <KRIS_DATA_DIR>/kris_live.db
+    from app.live import LiveService, LiveStore, live_save_history_from_env
+
+    live_save = live_save_history_from_env()
+    if settings.memory_backend.lower() == "sqlite" and live_save:
+        live_db = str(data_dir / "kris_live.db")
+    else:
+        live_db = ":memory:"
+    live_store = LiveStore(db_path=live_db)
+    agent.live = LiveService(
+        store=live_store,
+        local_provider=provider,
+        cloud_service=agent.cloud,
+        save_history=live_save,
+    )
+
     # Uploads only make sense when the document tools that read them exist
     agent.uploads_dir = uploads_dir if documents_enabled else None
     return agent

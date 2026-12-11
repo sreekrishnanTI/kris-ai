@@ -1137,7 +1137,8 @@ class Agent:
         """Safely release persistent memory and personal store resources."""
         research_store = getattr(self.research_ledger, "store", None)
         digest_store = getattr(getattr(self, "digest", None), "store", None)
-        for resource in (self.persistent_memory, self.personal_store, research_store, digest_store):
+        live_store = getattr(getattr(self, "live", None), "store", None)
+        for resource in (self.persistent_memory, self.personal_store, research_store, digest_store, live_store):
             if resource is not None and hasattr(resource, "close"):
                 try:
                     resource.close()

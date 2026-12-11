@@ -188,6 +188,59 @@
                              border-radius: 2px; background: var(--critical); vertical-align: 0; }
   .msg.stopped { align-self: flex-start; font-size: 12.5px; color: var(--text-3); padding: 2px 4px; }
 
+  /* Live mode: blue = listening (information coming in), white = Kris speaking, amber = cloud consent */
+  header button.live-open { flex: none; font-size: 12px; font-weight: 600; color: var(--text); background: var(--bg-2);
+           border: 1px solid var(--line-2); border-radius: 999px; padding: 4px 12px; cursor: pointer; }
+  header button.live-open:hover { border-color: var(--info); color: #fff; }
+  .live { position: fixed; top: 0; right: 0; bottom: 0; width: min(440px, 100%); z-index: 20; display: flex; flex-direction: column;
+          background: linear-gradient(180deg, #1b1b1b, #141414); border-left: 1px solid var(--line-2); box-shadow: -20px 0 50px rgba(0,0,0,.6);
+          animation: slidein .3s ease both; }
+  .live[hidden] { display: none; }
+  @keyframes slidein { from { transform: translateX(30px); opacity: 0; } }
+  .live-top { display: flex; align-items: center; gap: 10px; padding: 14px 16px; border-bottom: 1px solid var(--line); }
+  .live-top h2 { margin: 0; font-size: 13px; letter-spacing: .16em; text-transform: uppercase; flex: 1; }
+  .live-top select { font-size: 12px; color: var(--text); background: var(--bg-2); border: 1px solid var(--line-2); border-radius: 999px; padding: 4px 8px; }
+  .live-close { border: 0; background: none; color: var(--text-2); font-size: 22px; cursor: pointer; line-height: 1; }
+  .live-stage { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 22px 16px 14px; }
+  .orb { width: 118px; height: 118px; border-radius: 50%; display: grid; place-items: center; position: relative;
+         background: radial-gradient(circle at 35% 30%, #3a3a3a, #161616 70%); box-shadow: 0 0 0 1px var(--line-2); transition: box-shadow .3s; }
+  .orb i { width: 46px; height: 46px; border-radius: 50%; background: var(--text-3); transform: scale(var(--lvl, 1)); transition: transform .08s, background .3s; }
+  .orb.listening { box-shadow: 0 0 0 1px rgba(96,165,250,.5), 0 0 0 0 rgba(96,165,250,.35); animation: ring 2.4s infinite; }
+  .orb.listening i, .orb.hearing i { background: var(--info); }
+  .orb.hearing { box-shadow: 0 0 0 2px var(--info), 0 0 40px rgba(96,165,250,.35); }
+  .orb.thinking i { background: linear-gradient(135deg, #fff, #8a8a8a); animation: breathe 1.4s ease-in-out infinite; }
+  .orb.speaking i { background: linear-gradient(135deg, #fff, #bdbdbd); animation: talk .5s ease-in-out infinite alternate; }
+  .orb.error i { background: var(--critical); }
+  @keyframes ring { 70% { box-shadow: 0 0 0 1px rgba(96,165,250,.5), 0 0 0 16px rgba(96,165,250,0); } 100% { box-shadow: 0 0 0 1px rgba(96,165,250,.5), 0 0 0 0 rgba(96,165,250,0); } }
+  @keyframes breathe { 50% { transform: scale(.8); opacity: .7; } }
+  @keyframes talk { to { transform: scale(1.18); } }
+  .live-status { font-weight: 600; text-align: center; }
+  .live-sub { font-size: 12px; color: var(--text-3); text-align: center; min-height: 16px; }
+  .live-actions { display: flex; gap: 8px; margin-top: 6px; flex-wrap: wrap; justify-content: center; }
+  .live-start { border: 0; border-radius: 999px; padding: 8px 22px; font-weight: 600; color: #121212; cursor: pointer;
+                background: linear-gradient(135deg, #fff, #a3a3a3); }
+  .live-start.end { color: var(--text); background: transparent; border: 1px solid rgba(239,68,68,.55); }
+  .live-btn { border: 1px solid var(--line-2); border-radius: 999px; padding: 7px 14px; color: var(--text); background: transparent; cursor: pointer; font-size: 13px; }
+  .live-btn.on { border-color: var(--caution); color: var(--caution); }
+  .live-btn.stopish { border-color: rgba(239,68,68,.5); }
+  .live-consent { margin: 0 16px 10px; }
+  .live-log { flex: 1; overflow-y: auto; padding: 4px 16px 10px; display: flex; flex-direction: column; gap: 8px; }
+  .lmsg { max-width: 92%; padding: 8px 12px; border-radius: 12px; font-size: 14px; white-space: pre-wrap; overflow-wrap: anywhere; animation: rise .3s ease both; }
+  .lmsg.you { align-self: flex-end; background: rgba(255,255,255,.1); }
+  .lmsg.kris { align-self: flex-start; background: var(--card); border: 1px solid var(--line); }
+  .lmsg.note { align-self: center; font-size: 12px; color: var(--text-3); background: none; padding: 2px; }
+  .live-type { display: flex; gap: 8px; padding: 8px 16px; border-top: 1px solid var(--line); }
+  .live-type[hidden] { display: none; }
+  .live-type input { flex: 1; background: var(--bg-2); border: 1px solid var(--line-2); border-radius: 10px; padding: 8px 10px; color: var(--text); font: inherit; }
+  .live-type button { border: 1px solid var(--line-2); border-radius: 10px; padding: 0 14px; background: transparent; color: var(--text); cursor: pointer; }
+  .live-history { padding: 8px 16px 14px; border-top: 1px solid var(--line); font-size: 13px; color: var(--text-2); max-height: 30vh; overflow-y: auto; }
+  .live-history summary { cursor: pointer; }
+  .live-history li { display: flex; gap: 8px; align-items: center; padding: 6px 0; border-top: 1px solid var(--line); }
+  .live-history li .t { flex: 1; min-width: 0; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+  .live-history li small { color: var(--text-3); white-space: nowrap; }
+  .live-history li button { border: 0; background: none; color: var(--text-3); cursor: pointer; }
+  .live-history li button:hover { color: var(--critical); }
+
   /* Cloud brain: amber = "look again" - this text would leave the PC */
   .cloud-card { align-self: flex-start; max-width: min(620px, 92%); border: 1px solid rgba(245,158,11,.38);
                 background: linear-gradient(180deg, rgba(245,158,11,.07), rgba(245,158,11,.02)); border-radius: 16px; padding: 16px 18px; }
@@ -265,6 +318,7 @@
   <div class="logo" aria-hidden="true">K</div>
   <div class="brand"><h1>KRIS</h1><span class="date" id="date"></span></div>
   <span class="pill" id="modelPill" title="Models in use"><i aria-hidden="true"></i><span id="model"></span></span>
+  <button class="live-open" id="liveOpen" type="button" title="Talk with Kris hands-free">● Live</button>
   <select class="voice" id="voiceSel" title="Kris's voice (used when you speak to Kris)" aria-label="Kris's voice"></select>
   <button class="logout" id="logoutBtn" type="button" title="Log out of Kris on this phone" hidden>Log out</button>
 </header>
@@ -319,6 +373,33 @@
     </div>
   </aside>
 </main>
+<section class="live" id="live" hidden aria-label="Live conversation">
+  <div class="live-top">
+    <h2>Live</h2>
+    <select id="liveBrain" aria-label="Which brain answers"></select>
+    <button type="button" class="live-close" id="liveClose" aria-label="Close Live">×</button>
+  </div>
+  <div class="live-stage">
+    <div class="orb idle" id="liveOrb" aria-hidden="true"><i></i></div>
+    <div class="live-status" id="liveStatus">Press Start and just talk.</div>
+    <div class="live-sub" id="liveSub"></div>
+    <div class="live-actions">
+      <button type="button" class="live-start" id="liveStart">Start</button>
+      <button type="button" class="live-btn" id="liveMute" hidden>Mute mic</button>
+      <button type="button" class="live-btn stopish" id="liveStop" hidden>Stop talking</button>
+    </div>
+  </div>
+  <div class="live-consent" id="liveConsent" hidden></div>
+  <div class="live-log" id="liveLog" aria-live="polite"></div>
+  <form class="live-type" id="liveType" hidden>
+    <input id="liveInput" placeholder="Or type here…" maxlength="2000" autocomplete="off">
+    <button type="submit">Say</button>
+  </form>
+  <details class="live-history" id="liveHistory">
+    <summary>Past live conversations</summary>
+    <ul id="liveSessions"></ul>
+  </details>
+</section>
 <div id="toast" role="alert"></div>
 <script>
 "use strict";
@@ -1069,6 +1150,306 @@ async function pollNotifications() {
     lastSeq = n.latest;
   } catch (e) { /* retry next tick */ }
 }
+
+/* ==== Live mode: hands-free talk. Mic is used only while a live session runs (blue orb). ==== */
+const L = {
+  cfg: null, sessionId: null, brain: "local", running: false, muted: false, turnBusy: false,
+  mic: null, inSpeech: false, chunks: [], preroll: [], speechMs: 0, silenceMs: 0, noise: 0.01, loudMs: 0,
+  queue: [], playing: false, audio: null, speaking: false, liveReply: null,
+};
+const liveEl = $("live"), liveOrb = $("liveOrb"), liveLogEl = $("liveLog");
+const ML_RE = /[ഀ-ൿ]/;  // Malayalam script: no local voice for it yet, so it is shown, not spoken
+
+function liveState(state, status, sub) {
+  liveOrb.className = "orb " + state;
+  if (status !== undefined) $("liveStatus").textContent = status;
+  $("liveSub").textContent = sub || "";
+}
+function liveNote(text) { liveLogEl.appendChild(el("div", "lmsg note", text)); liveLogEl.scrollTop = liveLogEl.scrollHeight; }
+function liveMsg(who, text) {
+  const m = el("div", "lmsg " + who, text);
+  liveLogEl.appendChild(m); liveLogEl.scrollTop = liveLogEl.scrollHeight;
+  return m;
+}
+
+async function openLive() {
+  liveEl.hidden = false;
+  try { L.cfg = await api("/api/live/config"); } catch (e) { liveState("error", "Live mode is not available.", e.message); return; }
+  const sel = $("liveBrain");
+  sel.innerHTML = "";
+  sel.add(new Option("Local brain (private)", "local"));
+  if (L.cfg.brains.includes("cloud")) sel.add(new Option("Cloud · " + L.cfg.cloud_label + " (fast)", "cloud"));
+  sel.value = L.brain;
+  $("liveType").hidden = false;
+  if (!L.running) liveState("idle", "Press Start and just talk.",
+    L.cfg.voice_in ? "Kris listens after you press Start, and stops when you end." : "Voice input isn't installed: type below.");
+  loadLiveSessions();
+}
+
+async function startLive(consent) {
+  $("liveConsent").hidden = true;
+  L.brain = $("liveBrain").value;
+  let r;
+  try { r = await api("/api/live/start", { brain: L.brain, consent: !!consent }); }
+  catch (e) { liveState("error", "Could not start.", e.message); return; }
+  if (r.needs_consent) { showLiveConsent(r); return; }
+  L.sessionId = r.session_id; L.running = true;
+  liveLogEl.innerHTML = "";
+  liveNote("Live with " + (r.brain === "cloud" ? (L.cfg.cloud_label + " · ") : "") + r.model);
+  $("liveStart").textContent = "End"; $("liveStart").classList.add("end");
+  $("liveBrain").disabled = true;
+  $("liveStop").hidden = false;
+  if (L.cfg.voice_in) { $("liveMute").hidden = false; await startLiveMic(); }
+  else liveState("listening", "Type below to talk.", "");
+}
+
+function showLiveConsent(r) {
+  const box = $("liveConsent");
+  box.innerHTML = "";
+  const card = el("div", "cloud-card");
+  card.append(el("h3", null, "Use the cloud for this live talk?"),
+    el("div", "sub", r.label + " · " + r.model),
+    el("div", "safe", "What you say in this live session (and its last few turns) goes to the cloud. Never your notes, reminders, files, saved memory or normal chats."));
+  const actions = el("div", "actions");
+  const go = el("button", "go", "Agree for this session"), no = el("button", "no", "Use local instead");
+  go.type = no.type = "button";
+  go.onclick = () => startLive(true);
+  no.onclick = () => { $("liveBrain").value = "local"; startLive(false); };
+  actions.append(go, no);
+  card.appendChild(actions);
+  box.appendChild(card);
+  box.hidden = false;
+}
+
+async function endLive() {
+  stopLiveMic(); stopLiveAudio();
+  if (L.turnBusy) { try { await api("/api/stop", {}); } catch (e) { /* ends anyway */ } }
+  if (L.sessionId) { try { await api("/api/live/end", { session_id: L.sessionId }); } catch (e) { /* already ended */ } }
+  L.running = false; L.sessionId = null; L.turnBusy = false;
+  $("liveStart").textContent = "Start"; $("liveStart").classList.remove("end");
+  $("liveBrain").disabled = false;
+  $("liveMute").hidden = $("liveStop").hidden = true;
+  liveState("idle", "Live ended. Saved below.", "");
+  loadLiveSessions();
+}
+
+/* ---- Microphone with simple end-of-speech detection ---- */
+async function startLiveMic() {
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+  } catch (e) {
+    liveState("error", "Microphone blocked.", "Allow the microphone for this page, or type below.");
+    return;
+  }
+  const ctx = new AudioContext();
+  const source = ctx.createMediaStreamSource(stream);
+  const node = ctx.createScriptProcessor(2048, 1, 1);
+  node.onaudioprocess = (e) => liveFrame(new Float32Array(e.inputBuffer.getChannelData(0)), ctx.sampleRate);
+  source.connect(node); node.connect(ctx.destination);
+  L.mic = { ctx, stream, node };
+  L.inSpeech = false; L.chunks = []; L.preroll = [];
+  liveState("listening", "Listening…", "Speak naturally. Pause to let Kris answer.");
+}
+
+function stopLiveMic() {
+  if (!L.mic) return;
+  try { L.mic.node.disconnect(); L.mic.stream.getTracks().forEach((t) => t.stop()); L.mic.ctx.close(); } catch (e) { /* closed */ }
+  L.mic = null;
+}
+
+function liveFrame(frame, rate) {
+  if (!L.running || L.muted) return;
+  let sum = 0;
+  for (let i = 0; i < frame.length; i++) sum += frame[i] * frame[i];
+  const rms = Math.sqrt(sum / frame.length), ms = (frame.length / rate) * 1000;
+  const start = Math.max(0.012, L.noise * 3);
+  if (L.speaking || L.turnBusy) {
+    // Barge-in: a clearly louder voice while Kris talks or thinks interrupts it
+    L.loudMs = rms > Math.max(0.045, L.noise * 6) ? L.loudMs + ms : 0;
+    if (L.loudMs >= 250) { L.loudMs = 0; bargeIn(); L.inSpeech = true; L.chunks = L.preroll.slice(); L.speechMs = 250; L.silenceMs = 0; }
+    else { L.preroll.push(frame); if (L.preroll.length > 8) L.preroll.shift(); return; }
+  }
+  if (!L.inSpeech) {
+    if (rms < start) L.noise = L.noise * 0.97 + rms * 0.03;
+    L.preroll.push(frame); if (L.preroll.length > 8) L.preroll.shift();
+    if (rms > start) { L.inSpeech = true; L.chunks = L.preroll.slice(); L.speechMs = 0; L.silenceMs = 0; liveState("hearing", "Hearing you…", ""); }
+    return;
+  }
+  L.chunks.push(frame);
+  liveOrb.style.setProperty("--lvl", String(1 + Math.min(rms * 8, 0.6)));
+  if (rms > start) { L.speechMs += ms; L.silenceMs = 0; } else L.silenceMs += ms;
+  if (L.silenceMs >= 900 || L.speechMs >= 30000) {
+    const chunks = L.chunks, enough = L.speechMs >= 300;
+    L.inSpeech = false; L.chunks = []; L.preroll = [];
+    liveOrb.style.setProperty("--lvl", "1");
+    if (enough) liveUtterance(chunks, rate);
+    else liveState("listening", "Listening…", "");
+  }
+}
+
+async function liveUtterance(chunks, rate) {
+  liveState("thinking", "Understanding…", "");
+  try {
+    const res = await fetch("/api/voice", {
+      method: "POST", headers: { "X-Kris-Token": TOKEN, "Content-Type": "application/octet-stream" }, body: encodeWav(chunks, rate),
+    });
+    const r = await res.json().catch(() => ({ ok: false, error: res.statusText }));
+    if (!r.ok || !r.text || !r.text.trim()) { liveState("listening", "Listening…", "Didn't catch that. Try again."); return; }
+    await liveTurn(r.text.trim(), "voice");
+  } catch (e) { liveState("listening", "Listening…", "Voice error: " + e.message); }
+}
+
+/* ---- One turn: stream the reply and speak each finished sentence at once ---- */
+async function liveTurn(text, source) {
+  if (!L.sessionId || L.turnBusy) return;
+  L.turnBusy = true;
+  liveMsg("you", text);
+  liveState("thinking", "Kris is thinking…", "");
+  L.liveReply = null;
+  let result = null;
+  try {
+    const res = await fetch("/api/live/turn/stream", {
+      method: "POST", headers: { "X-Kris-Token": TOKEN, "Content-Type": "application/json" },
+      body: JSON.stringify({ session_id: L.sessionId, text, source }),
+    });
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || res.statusText);
+    const reader = res.body.getReader(), dec = new TextDecoder();
+    let buf = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let nl;
+      while ((nl = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, nl).trim(); buf = buf.slice(nl + 1);
+        if (!line) continue;
+        const item = JSON.parse(line);
+        if (item.delta) { if (!L.liveReply) L.liveReply = liveMsg("kris", ""); L.liveReply.textContent += item.delta; liveLogEl.scrollTop = liveLogEl.scrollHeight; }
+        if (item.sentence) liveSpeak(item.sentence);
+        if (item.done) result = item;
+      }
+    }
+  } catch (e) { result = { ok: false, error: e.message }; }
+  L.turnBusy = false;
+  if (result && result.ok) {
+    if (!L.liveReply) L.liveReply = liveMsg("kris", result.reply);
+    else L.liveReply.textContent = result.reply;
+    $("liveSub").textContent = (result.latency_ms / 1000).toFixed(1) + " s";
+  } else if (result && result.stopped) liveNote("Stopped.");
+  else liveNote("Error: " + ((result && result.error) || "no reply"));
+  if (!L.playing) liveState(L.running ? "listening" : "idle", L.running ? "Listening…" : "Live ended.", $("liveSub").textContent);
+}
+
+function liveSpeak(sentence) {
+  const choice = voiceSel.value || "female";
+  if (choice === "off" || ML_RE.test(sentence)) return;
+  const item = { text: sentence, blob: null };
+  if (naturalVoices) {
+    item.blob = fetch("/api/speak", { method: "POST", headers: { "X-Kris-Token": TOKEN, "Content-Type": "application/json" },
+      body: JSON.stringify({ text: sentence, voice: choice }) }).then((r) => (r.ok ? r.blob() : null)).catch(() => null);
+  }
+  L.queue.push(item);
+  if (!L.playing) livePlayNext();
+}
+
+async function livePlayNext() {
+  const item = L.queue.shift();
+  if (!item) {
+    L.playing = false; L.speaking = false;
+    if (L.running && !L.turnBusy) liveState("listening", "Listening…", $("liveSub").textContent);
+    return;
+  }
+  L.playing = true; L.speaking = true;
+  liveState("speaking", "Kris is speaking…", "Talk to interrupt.");
+  if (item.blob) {
+    const blob = await item.blob;
+    if (!L.playing) return;
+    if (blob) {
+      const url = URL.createObjectURL(blob);
+      L.audio = new Audio(url);
+      await new Promise((done) => { L.audio.onended = L.audio.onerror = done; L.audio.play().catch(done); });
+      URL.revokeObjectURL(url);
+    }
+  } else if ("speechSynthesis" in window) {
+    const voices = speechSynthesis.getVoices().filter((v) => v.localService && v.lang.startsWith("en"));
+    if (voices.length) {
+      const u = new SpeechSynthesisUtterance(item.text);
+      u.voice = voices.find((v) => (voiceSel.value === "male" ? /david|mark|male/i : /zira|female|heera/i).test(v.name)) || voices[0];
+      await new Promise((done) => { u.onend = u.onerror = done; speechSynthesis.speak(u); });
+    }
+  }
+  if (L.playing) livePlayNext();
+}
+
+function stopLiveAudio() {
+  L.queue = []; L.playing = false; L.speaking = false;
+  if (L.audio) { L.audio.pause(); L.audio = null; }
+  if ("speechSynthesis" in window) speechSynthesis.cancel();
+}
+
+function bargeIn() {
+  stopLiveAudio();
+  if (L.turnBusy) api("/api/stop", {}).catch(() => {});
+  liveState("hearing", "Go ahead…", "");
+}
+
+async function loadLiveSessions() {
+  const ul = $("liveSessions");
+  let r;
+  try { r = await api("/api/live/sessions"); } catch (e) { return; }
+  renderList(ul, r.sessions || [], (s) => {
+    const li = el("li");
+    const t = el("span", "t", s.title || "Untitled");
+    t.title = "Show this conversation";
+    t.onclick = () => showLiveSession(s.id);
+    const tag = el("span", "tag " + (s.brain === "cloud" ? "t-caution" : "t-quiet"), s.brain);
+    const t0 = Date.parse(s.started_at || "");
+    const stamp = isNaN(t0) ? (s.started_at || "").replace("T", " ").slice(0, 16)
+      : new Date(t0).toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+    const when = el("small", null, stamp + " · " + s.turn_count);
+    const del = el("button", null, "×");
+    del.type = "button"; del.title = "Delete this conversation"; del.setAttribute("aria-label", "Delete this conversation");
+    del.onclick = async () => {
+      if (!confirm("Delete this live conversation permanently?")) return;
+      await api(`/api/live/sessions/${s.id}/delete`, {}).catch(() => {});
+      loadLiveSessions();
+    };
+    li.append(tag, t, when, del);
+    return li;
+  }, "No live conversations yet.");
+}
+
+async function showLiveSession(id) {
+  if (L.running) return;  // keep the current conversation on screen
+  try {
+    const r = await api(`/api/live/sessions/${id}`);
+    liveLogEl.innerHTML = "";
+    liveNote((r.session.title || "Live") + " · " + r.session.brain + " · " + r.session.model);
+    (r.session.turns || []).forEach((t) => liveMsg(t.role === "user" ? "you" : "kris", t.text));
+  } catch (e) { liveNote("Could not open it: " + e.message); }
+}
+
+$("liveOpen").onclick = openLive;
+$("liveClose").onclick = async () => { if (L.running) await endLive(); liveEl.hidden = true; };
+$("liveStart").onclick = () => (L.running ? endLive() : startLive(false));
+$("liveStop").onclick = bargeIn;
+$("liveMute").onclick = () => {
+  L.muted = !L.muted;
+  $("liveMute").textContent = L.muted ? "Unmute mic" : "Mute mic";
+  $("liveMute").classList.toggle("on", L.muted);
+  if (L.running) liveState(L.muted ? "idle" : "listening", L.muted ? "Mic muted." : "Listening…", L.muted ? "Type below, or unmute to talk." : "");
+};
+$("liveType").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const t = $("liveInput").value.trim();
+  if (!t) return;
+  if (!L.running) { liveNote("Press Start first."); return; }
+  $("liveInput").value = "";
+  stopLiveAudio();
+  liveTurn(t, "text");
+});
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !liveEl.hidden && (L.speaking || L.turnBusy)) bargeIn(); });
 
 function autosize() { input.style.height = "auto"; input.style.height = Math.min(input.scrollHeight, 160) + "px"; }
 input.addEventListener("input", autosize);

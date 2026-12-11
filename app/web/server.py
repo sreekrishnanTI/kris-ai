@@ -175,6 +175,9 @@ _SECURITY_HEADERS = {
 _ROUTE_TODO_DONE = re.compile(r"^/api/todos/(\d{1,9})/done$")
 _ROUTE_REMINDER_CANCEL = re.compile(r"^/api/reminders/(\d{1,9})/cancel$")
 _ROUTE_REMINDER_SNOOZE = re.compile(r"^/api/reminders/(\d{1,9})/snooze$")
+_ROUTE_LIVE_SESSION = re.compile(r"^/api/live/sessions/(\d{1,9})$")
+_ROUTE_LIVE_DELETE = re.compile(r"^/api/live/sessions/(\d{1,9})/delete$")
+_ROUTE_LIVE_RENAME = re.compile(r"^/api/live/sessions/(\d{1,9})/rename$")
 
 
 class KrisWebApp:
@@ -439,6 +442,90 @@ class KrisWebApp:
             return {"ok": False, "error": "Cloud brain is off."}
         return {"ok": True, "cancelled": cloud.pending.cancel(req_id)}
 
+    # ---- Live mode ------------------------------------------------------------
+    def live_config(self) -> dict[str, Any]:
+        live = getattr(self.agent, "live", None)
+        if live is not None:
+            return live.config_summary(voice_in=self.speech is not None, voice_out=self.tts is not None)
+        from app.live import live_history_turns_from_env
+
+        cloud = getattr(self.agent, "cloud", None)
+        brains = ["local"] + (["cloud"] if cloud is not None else [])
+        return {
+            "brains": brains,
+            "cloud_label": cloud.config.name if cloud is not None else "",
+            "cloud_model": cloud.config.model if cloud is not None else "",
+            "voice_in": self.speech is not None,
+            "voice_out": self.tts is not None,
+            "history_turns": live_history_turns_from_env(),
+        }
+
+    def live_start(self, brain: str, consent: bool = False) -> tuple[int, dict[str, Any]]:
+        live = getattr(self.agent, "live", None)
+        if live is None:
+            return HTTPStatus.NOT_FOUND, {"ok": False, "error": "Live mode is not available."}
+        try:
+            res = live.start(brain=brain, consent=consent)
+        except ValueError as exc:
+            return HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)}
+        return HTTPStatus.OK, {"ok": True, **res}
+
+    def live_end(self, session_id: int) -> tuple[int, dict[str, Any]]:
+        from app.live import LiveSessionNotFoundError
+
+        live = getattr(self.agent, "live", None)
+        if live is None:
+            return HTTPStatus.NOT_FOUND, {"ok": False, "error": "Live mode is not available."}
+        try:
+            session = live.end(session_id)
+        except LiveSessionNotFoundError as exc:
+            return HTTPStatus.NOT_FOUND, {"ok": False, "error": str(exc)}
+        return HTTPStatus.OK, {"ok": True, "session": session.to_dict()}
+
+    def live_sessions(self, limit: int = 25) -> tuple[int, dict[str, Any]]:
+        live = getattr(self.agent, "live", None)
+        if live is None:
+            return HTTPStatus.OK, {"ok": True, "sessions": []}
+        return HTTPStatus.OK, {"ok": True, "sessions": [s.to_dict() for s in live.list_sessions(limit=limit)]}
+
+    def live_get_session(self, session_id: int) -> tuple[int, dict[str, Any]]:
+        from app.live import LiveSessionNotFoundError
+
+        live = getattr(self.agent, "live", None)
+        if live is None:
+            return HTTPStatus.NOT_FOUND, {"ok": False, "error": "Live mode is not available."}
+        try:
+            session = live.get_session(session_id)
+        except LiveSessionNotFoundError as exc:
+            return HTTPStatus.NOT_FOUND, {"ok": False, "error": str(exc)}
+        return HTTPStatus.OK, {"ok": True, "session": session.to_dict(include_turns=True)}
+
+    def live_delete_session(self, session_id: int) -> tuple[int, dict[str, Any]]:
+        from app.live import LiveSessionNotFoundError
+
+        live = getattr(self.agent, "live", None)
+        if live is None:
+            return HTTPStatus.NOT_FOUND, {"ok": False, "error": "Live mode is not available."}
+        try:
+            live.delete(session_id)
+        except LiveSessionNotFoundError as exc:
+            return HTTPStatus.NOT_FOUND, {"ok": False, "error": str(exc)}
+        return HTTPStatus.OK, {"ok": True}
+
+    def live_rename_session(self, session_id: int, title: str) -> tuple[int, dict[str, Any]]:
+        from app.live import LiveSessionNotFoundError
+
+        live = getattr(self.agent, "live", None)
+        if live is None:
+            return HTTPStatus.NOT_FOUND, {"ok": False, "error": "Live mode is not available."}
+        try:
+            session = live.rename(session_id, title)
+        except LiveSessionNotFoundError as exc:
+            return HTTPStatus.NOT_FOUND, {"ok": False, "error": str(exc)}
+        except ValueError as exc:
+            return HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)}
+        return HTTPStatus.OK, {"ok": True, "session": session.to_dict()}
+
     def _run_command(self, text: str) -> str:
         """Reuse the CLI's command handling so /today, /remind, /status ... work identically."""
         from app.interfaces.cli import CLI
@@ -674,6 +761,76 @@ def make_handler(
                 logger.exception("Streaming chat failed: %s", type(exc).__name__)
                 result = {"ok": False, "error": "Internal error."}
             emit({"done": True, **result})
+
+        def _stream_live_turn(self, session_id: int, text: str, source: str) -> None:
+            """Stream a Live mode turn as NDJSON lines: delta, sentence, and done."""
+            from app.live import LiveSessionEndedError, LiveSessionNotFoundError, MAX_LIVE_TEXT_CHARS
+
+            live = getattr(app.agent, "live", None)
+            if live is None:
+                self._json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "Live mode is not available."})
+                return
+            if not text.strip() or len(text.strip()) > MAX_LIVE_TEXT_CHARS:
+                self._json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"ok": False, "error": f"Message must be 1-{MAX_LIVE_TEXT_CHARS} characters."},
+                )
+                return
+            if source not in {"voice", "text"}:
+                self._json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "'source' must be 'voice' or 'text'."})
+                return
+            try:
+                sess = live.get_session(session_id)
+            except LiveSessionNotFoundError as exc:
+                self._json(HTTPStatus.NOT_FOUND, {"ok": False, "error": str(exc)})
+                return
+            if sess.ended_at is not None:
+                self._json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "This live session has already ended."})
+                return
+
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            for key, value in _SECURITY_HEADERS.items():
+                self.send_header(key, value)
+            self.end_headers()
+            self.close_connection = True
+            alive = True
+
+            def emit(item: dict[str, Any]) -> None:
+                nonlocal alive
+                if not alive:
+                    return
+                try:
+                    self.wfile.write(json.dumps(item).encode("utf-8") + b"\n")
+                    self.wfile.flush()
+                except OSError:
+                    alive = False
+
+            with app._agent_lock, app._stoppable() as stop:
+                try:
+                    reply, latency_ms = live.turn(
+                        session_id,
+                        text,
+                        source=source,
+                        on_token=stop.wrap_tokens(lambda piece: emit({"delta": piece})),
+                        on_sentence=lambda sent: emit({"sentence": sent}),
+                        provider_wrapper=lambda inner: _StopCheckProvider(inner, stop.event, _StopRequested),
+                    )
+                    done_payload: dict[str, Any] = {
+                        "done": True,
+                        "ok": True,
+                        "reply": reply,
+                        "latency_ms": latency_ms,
+                    }
+                except _StopRequested:
+                    done_payload = {"done": True, "ok": False, "stopped": True, "error": "Stopped."}
+                except (LiveSessionNotFoundError, LiveSessionEndedError, ValueError) as exc:
+                    done_payload = {"done": True, "ok": False, "error": str(exc)}
+                except Exception as exc:
+                    logger.exception("Live turn stream failed: %s", type(exc).__name__)
+                    done_payload = {"done": True, "ok": False, "error": "Internal error."}
+            emit(done_payload)
 
         def _session_token(self) -> Optional[str]:
             cookie = SimpleCookie()
@@ -932,6 +1089,20 @@ def make_handler(
                 elif url.path == "/api/notifications":
                     after = parse_qs(url.query).get("after", ["0"])[0]
                     self._json(HTTPStatus.OK, app.notifications_after(int(after) if after.isdigit() else 0))
+                elif url.path == "/api/live/config":
+                    self._json(HTTPStatus.OK, app.live_config())
+                elif url.path == "/api/live/sessions":
+                    raw_limit = parse_qs(url.query).get("limit", ["25"])[0]
+                    limit = int(raw_limit) if raw_limit.isdigit() else 25
+                    status, payload = app.live_sessions(limit=limit)
+                    self._json(status, payload)
+                elif match := _ROUTE_LIVE_SESSION.match(url.path):
+                    sid = int(match.group(1))
+                    if sid <= 0:
+                        self._json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "Live session not found."})
+                    else:
+                        status, payload = app.live_get_session(sid)
+                        self._json(status, payload)
                 else:
                     self._json(HTTPStatus.NOT_FOUND, {"error": "Not found."})
             except Exception as exc:
@@ -1001,6 +1172,49 @@ def make_handler(
                     self._json(HTTPStatus.OK, app.cloud_cancel(req_id.strip()))
                 elif path == "/api/speak":
                     self._handle_speak(data)
+                elif path == "/api/live/start":
+                    brain = data.get("brain", "local")
+                    consent = data.get("consent", False)
+                    if not isinstance(brain, str) or not isinstance(consent, bool):
+                        self._json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "'brain' must be a string and 'consent' a boolean."})
+                        return
+                    status, payload = app.live_start(brain, consent=consent)
+                    self._json(status, payload)
+                elif path == "/api/live/turn/stream":
+                    sid = data.get("session_id")
+                    text = data.get("text")
+                    source = data.get("source", "text")
+                    if isinstance(sid, bool) or not isinstance(sid, int) or sid <= 0:
+                        self._json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "'session_id' must be a positive integer."})
+                        return
+                    if not isinstance(text, str) or not isinstance(source, str):
+                        self._json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "'text' and 'source' must be strings."})
+                        return
+                    self._stream_live_turn(sid, text, source.strip().lower())
+                elif path == "/api/live/end":
+                    sid = data.get("session_id")
+                    if isinstance(sid, bool) or not isinstance(sid, int) or sid <= 0:
+                        self._json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "'session_id' must be a positive integer."})
+                        return
+                    status, payload = app.live_end(sid)
+                    self._json(status, payload)
+                elif match := _ROUTE_LIVE_DELETE.match(path):
+                    sid = int(match.group(1))
+                    if sid <= 0:
+                        self._json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "Live session not found."})
+                    else:
+                        status, payload = app.live_delete_session(sid)
+                        self._json(status, payload)
+                elif match := _ROUTE_LIVE_RENAME.match(path):
+                    sid = int(match.group(1))
+                    title = data.get("title")
+                    if sid <= 0:
+                        self._json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "Live session not found."})
+                    elif not isinstance(title, str):
+                        self._json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "'title' must be a string."})
+                    else:
+                        status, payload = app.live_rename_session(sid, title)
+                        self._json(status, payload)
                 else:
                     self._json(HTTPStatus.NOT_FOUND, {"error": "Not found."})
             except Exception as exc:
