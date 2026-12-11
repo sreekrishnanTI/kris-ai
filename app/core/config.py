@@ -17,6 +17,14 @@ from dotenv import load_dotenv
 # Define project root (d:\Kris AI\) based on this file's location: app/core/config.py
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 
+
+def resolve_data_dir(raw: Optional[str] = None) -> Path:
+    """Resolve KRIS's data directory (KRIS_DATA_DIR env/arg, defaulting to <project>/data)."""
+    val = raw if raw is not None else os.getenv("KRIS_DATA_DIR")
+    if val and str(val).strip():
+        return Path(os.path.expandvars(os.path.expanduser(str(val).strip()))).resolve()
+    return PROJECT_ROOT / "data"
+
 # Allowed configuration values
 VALID_ENVIRONMENTS = {"development", "testing", "production"}
 VALID_LOG_LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
@@ -51,6 +59,7 @@ class Settings:
     max_input_length: int = 2000
     ai_timeout_seconds: Optional[float] = None
     ai_tool_model: Optional[str] = None
+    data_dir: Optional[str] = None
 
     def __repr__(self) -> str:
         """Redact secrets when printing or logging the configuration object."""
@@ -68,7 +77,8 @@ class Settings:
             f"max_short_term_messages={self.max_short_term_messages}, "
             f"max_input_length={self.max_input_length}, "
             f"ai_timeout_seconds={self.ai_timeout_seconds}, "
-            f"ai_tool_model={self.ai_tool_model!r}"
+            f"ai_tool_model={self.ai_tool_model!r}, "
+            f"data_dir={self.data_dir!r}"
             f")"
         )
 
@@ -87,6 +97,7 @@ class Settings:
             "max_input_length": self.max_input_length,
             "ai_timeout_seconds": self.ai_timeout_seconds,
             "ai_tool_model": self.ai_tool_model,
+            "data_dir": self.data_dir,
         }
 
 
@@ -219,6 +230,7 @@ def load_settings(env_file_path: Optional[Path | str] = None) -> Settings:
             ) from exc
 
     ai_tool_model = (os.getenv("AI_TOOL_MODEL") or "").strip() or None
+    data_dir = (os.getenv("KRIS_DATA_DIR") or "").strip() or None
 
     _validate_settings(
         app_name=app_name,
@@ -246,6 +258,7 @@ def load_settings(env_file_path: Optional[Path | str] = None) -> Settings:
         max_input_length=max_input_length,
         ai_timeout_seconds=ai_timeout_seconds,
         ai_tool_model=ai_tool_model,
+        data_dir=data_dir,
     )
 
 

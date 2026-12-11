@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Optional, Sequence
 
 from app.cloud.context import CloudPreview, MAX_CLOUD_HISTORY_MESSAGES, build_cloud_messages
-from app.cloud.log import CloudLog
+from app.cloud.log import CloudLog, default_cloud_log_path
 from app.cloud.pending import PendingCloudRequests
 from app.core.config import Settings
 from app.core.logging import get_logger
@@ -284,7 +284,10 @@ class CloudService:
         return True, resp.content.strip(), preview, req.question
 
 
-def create_cloud_service(settings: Optional[Settings] = None) -> tuple[Optional[CloudService], str]:
+def create_cloud_service(
+    settings: Optional[Settings] = None,
+    data_dir: Optional[Any] = None,
+) -> tuple[Optional[CloudService], str]:
     """Build CloudService only when enabled and valid; otherwise return (None, reason)."""
     raw_enabled = os.getenv("KRIS_CLOUD_ENABLED", "false").strip().lower() in {"true", "1", "yes"}
     if not raw_enabled:
@@ -299,7 +302,8 @@ def create_cloud_service(settings: Optional[Settings] = None) -> tuple[Optional[
             settings=settings,
             timeout=config.timeout,
         )
-        service = CloudService(config=config, provider=provider)
+        log = CloudLog(default_cloud_log_path(data_dir))
+        service = CloudService(config=config, provider=provider, log=log)
         return service, "enabled"
     except Exception as exc:
         api_key = (os.getenv("KRIS_CLOUD_API_KEY") or "").strip()

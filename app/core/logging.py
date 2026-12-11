@@ -15,12 +15,13 @@ from __future__ import annotations
 
 import logging
 from logging.handlers import RotatingFileHandler
+import os
 from pathlib import Path
 import re
 import sys
 from typing import Optional
 
-from app.core.config import Settings, get_settings
+from app.core.config import Settings, get_settings, resolve_data_dir
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 DEFAULT_LOG_DIR = PROJECT_ROOT / "data" / "logs"
@@ -143,8 +144,15 @@ def setup_logging(
         secrets=known_secrets,
     )
 
-    # Resolve target log file
-    target_path = Path(log_file) if log_file else DEFAULT_LOG_FILE
+    # Resolve target log file (explicit override > KRIS_DATA_DIR / settings.data_dir > DEFAULT_LOG_FILE)
+    if log_file:
+        target_path = Path(log_file)
+    elif getattr(settings, "data_dir", None):
+        target_path = resolve_data_dir(settings.data_dir) / "logs" / "kris.log"
+    elif (os.getenv("KRIS_DATA_DIR") or "").strip():
+        target_path = resolve_data_dir() / "logs" / "kris.log"
+    else:
+        target_path = DEFAULT_LOG_FILE
 
     file_handler_attached = False
     try:

@@ -29,6 +29,19 @@ def _already_running(port: int) -> bool:
         return False
 
 
+def should_open_browser(no_browser_flag: bool = False) -> bool:
+    """True only when a desktop session is available and headless mode is off."""
+    if no_browser_flag:
+        return False
+    if os.getenv("KRIS_HEADLESS", "false").strip().lower() in {"true", "1", "yes"}:
+        return False
+    if sys.platform not in {"win32", "darwin"} and not (
+        os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")
+    ):
+        return False
+    return True
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="KRIS AI local web interface")
     parser.add_argument("--port", type=int, default=int(os.getenv("KRIS_WEB_PORT", DEFAULT_PORT)))
@@ -37,21 +50,23 @@ def main() -> None:
     url = f"http://127.0.0.1:{args.port}/"
 
     if _already_running(args.port):
-        if not args.no_browser:
+        if should_open_browser(args.no_browser):
             webbrowser.open(url)
         return
 
+    from app.core.config import resolve_data_dir
     from app.main import create_agent
     from app.personal import (ReminderNotifier, briefing_time_from_env, build_briefing,
                               show_desktop_popup, show_reminder_popup)
     from app.web.server import KrisWebApp, create_server
 
     agent = create_agent()
-    from app.core.config import PROJECT_ROOT
     from app.personal.speech import SpeechRecognizer
     from app.personal.tts import VoiceSynth
 
-    data_dir = agent.uploads_dir.parent if agent.uploads_dir else PROJECT_ROOT / "data"
+    data_dir = getattr(agent, "data_dir", None) or (
+        agent.uploads_dir.parent if agent.uploads_dir else resolve_data_dir()
+    )
     app = KrisWebApp(agent=agent, store=agent.personal_store, uploads_dir=agent.uploads_dir,
                      speech=SpeechRecognizer.from_env(data_dir), tts=VoiceSynth.from_env(data_dir))
 
@@ -79,7 +94,7 @@ def main() -> None:
                                 briefing_time=briefing_time_from_env())
     server = create_server(app, args.port)
     notifier.start()
-    if not args.no_browser:
+    if should_open_browser(args.no_browser):
         webbrowser.open(url)
     try:
         server.serve_forever()

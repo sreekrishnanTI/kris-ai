@@ -9,7 +9,6 @@ moves or deletes files. Opening is limited on purpose:
 
 from __future__ import annotations
 
-import ctypes
 import datetime as dt
 import json
 import os
@@ -20,7 +19,6 @@ import sys
 import threading
 import time
 import uuid
-from ctypes import wintypes
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -56,18 +54,9 @@ class PCHelperError(ValueError):
 
 
 # ---- status ------------------------------------------------------------------------------------
-class _PowerStatus(ctypes.Structure):
-    _fields_ = [("ACLineStatus", ctypes.c_ubyte), ("BatteryFlag", ctypes.c_ubyte),
-                ("BatteryLifePercent", ctypes.c_ubyte), ("SystemStatusFlag", ctypes.c_ubyte),
-                ("BatteryLifeTime", wintypes.DWORD), ("BatteryFullLifeTime", wintypes.DWORD)]
-
-
-class _MemoryStatus(ctypes.Structure):
-    _fields_ = [("dwLength", wintypes.DWORD), ("dwMemoryLoad", wintypes.DWORD),
-                ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
-                ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
-                ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
-                ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+def _require_windows(feature: str) -> None:
+    if sys.platform != "win32":
+        raise PCHelperError(f"{feature} only works on Windows.")
 
 
 def _gb(n: int) -> float:
@@ -75,6 +64,15 @@ def _gb(n: int) -> float:
 
 
 def battery_status() -> dict[str, Any]:
+    _require_windows("Battery status")
+    import ctypes
+    from ctypes import wintypes
+
+    class _PowerStatus(ctypes.Structure):
+        _fields_ = [("ACLineStatus", ctypes.c_ubyte), ("BatteryFlag", ctypes.c_ubyte),
+                    ("BatteryLifePercent", ctypes.c_ubyte), ("SystemStatusFlag", ctypes.c_ubyte),
+                    ("BatteryLifeTime", wintypes.DWORD), ("BatteryFullLifeTime", wintypes.DWORD)]
+
     status = _PowerStatus()
     if not ctypes.windll.kernel32.GetSystemPowerStatus(ctypes.byref(status)):
         return {"battery": "unknown"}
@@ -90,6 +88,9 @@ def battery_status() -> dict[str, Any]:
 
 
 def disk_status() -> list[dict[str, Any]]:
+    _require_windows("Disk status")
+    import ctypes
+
     drives = []
     mask = ctypes.windll.kernel32.GetLogicalDrives()
     for i in range(26):
@@ -108,6 +109,17 @@ def disk_status() -> list[dict[str, Any]]:
 
 
 def memory_status() -> dict[str, Any]:
+    _require_windows("Memory status")
+    import ctypes
+    from ctypes import wintypes
+
+    class _MemoryStatus(ctypes.Structure):
+        _fields_ = [("dwLength", wintypes.DWORD), ("dwMemoryLoad", wintypes.DWORD),
+                    ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+
     mem = _MemoryStatus()
     mem.dwLength = ctypes.sizeof(_MemoryStatus)
     ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(mem))
@@ -116,6 +128,9 @@ def memory_status() -> dict[str, Any]:
 
 
 def pc_status() -> dict[str, Any]:
+    _require_windows("PC status")
+    import ctypes
+
     uptime_minutes = ctypes.windll.kernel32.GetTickCount64() // 60000
     days, rest = divmod(uptime_minutes, 1440)
     hours, minutes = divmod(rest, 60)
@@ -142,12 +157,16 @@ def format_status(status: dict[str, Any]) -> str:
 
 
 # ---- folders and files -------------------------------------------------------------------------
-class _GUID(ctypes.Structure):
-    _fields_ = [("Data1", wintypes.DWORD), ("Data2", wintypes.WORD), ("Data3", wintypes.WORD),
-                ("Data4", ctypes.c_ubyte * 8)]
-
-
 def _known_folder(guid: str) -> Optional[Path]:
+    if sys.platform != "win32":
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    class _GUID(ctypes.Structure):
+        _fields_ = [("Data1", wintypes.DWORD), ("Data2", wintypes.WORD), ("Data3", wintypes.WORD),
+                    ("Data4", ctypes.c_ubyte * 8)]
+
     raw = uuid.UUID(guid).bytes_le
     folder_id = _GUID.from_buffer_copy(raw)
     out = ctypes.c_wchar_p()
@@ -269,7 +288,7 @@ class AppLauncher:
     def __init__(self, read_apps: Callable[[], list[dict[str, str]]] = _read_start_apps,
                  start: Callable[[str], None] = None) -> None:
         self._read_apps = read_apps
-        self._start = start or os.startfile
+        self._start = start or getattr(os, "startfile", None)
         self._apps: list[dict[str, str]] = []
         self._read_at = 0.0
         self._lock = threading.Lock()
@@ -312,6 +331,8 @@ class AppLauncher:
                             "or ask which app they mean.")
 
     def open(self, name: str, said: str = "") -> str:
+        if self._start is None:
+            raise PCHelperError("Opening installed apps only works on Windows.")
         app = self.find(self.grounded_name(name, said))
         self._start(f"shell:AppsFolder\\{app['id']}")
         return app["name"]

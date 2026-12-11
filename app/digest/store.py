@@ -40,7 +40,11 @@ CREATE INDEX IF NOT EXISTS idx_digest_items_snap_num ON digest_items(snapshot_id
 class DigestStore:
     """Manages SQLite caching of digest snapshots and item lookups."""
 
-    def __init__(self, db_path: str = "data/kris_digest.db") -> None:
+    def __init__(self, db_path: Optional[str] = None) -> None:
+        if db_path is None:
+            from app.core.config import resolve_data_dir
+
+            db_path = str(resolve_data_dir() / "kris_digest.db")
         self.db_path = db_path
         self._lock = threading.Lock()
         if db_path != ":memory:":

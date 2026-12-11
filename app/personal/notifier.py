@@ -27,11 +27,12 @@ _MB_TOPMOST = 0x40000
 
 
 def show_desktop_popup(title: str, message: str, on_yes: Optional[Callable[[], None]] = None) -> None:
-    """Show a non-blocking native popup on Windows; silently no-op elsewhere.
+    """Show a non-blocking native popup on Windows; log and rely on web notifications elsewhere.
 
     With `on_yes` the popup has Yes/No buttons and `on_yes` runs when Yes is clicked.
     """
     if sys.platform != "win32":
+        logger.info("Desktop popup (%s) skipped on %s; using web/terminal notifications.", title, sys.platform)
         return
 
     def _show() -> None:

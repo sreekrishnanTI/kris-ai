@@ -8,16 +8,22 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import os
 import threading
 from pathlib import Path
 from typing import Any, Optional
 
+from app.core.config import resolve_data_dir
 import app.core.logging as kris_logging
 from app.memory.base import scrub_secrets
 
 
-def default_cloud_log_path() -> Path:
-    """Resolve cloud_sends.jsonl under the active log directory (temp dir in tests)."""
+def default_cloud_log_path(data_dir: Optional[Path] = None) -> Path:
+    """Resolve cloud_sends.jsonl under the active data/log directory (temp dir in tests)."""
+    if data_dir is not None:
+        return Path(data_dir) / "logs" / "cloud_sends.jsonl"
+    if (os.getenv("KRIS_DATA_DIR") or "").strip():
+        return resolve_data_dir() / "logs" / "cloud_sends.jsonl"
     return Path(kris_logging.DEFAULT_LOG_DIR) / "cloud_sends.jsonl"
 
 

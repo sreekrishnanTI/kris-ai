@@ -605,7 +605,10 @@ class OpenFileOrFolderTool(BaseTool):
             path = resolve_open_target(arguments["target"], self.folders())
         except PCHelperError as exc:
             raise ToolValidationError(str(exc)) from None
-        (self.start or os.startfile)(str(path))
+        starter = self.start or getattr(os, "startfile", None)
+        if starter is None:
+            raise ToolValidationError("Opening files or folders only works on Windows.")
+        starter(str(path))
         return {"opened": path.name or str(path), "type": "folder" if path.is_dir() else "file",
                 "where": "on the PC screen"}
 

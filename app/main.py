@@ -17,7 +17,7 @@ if str(PROJECT_ROOT) not in sys.path:
 from typing import Optional
 
 from app.core.agent import Agent
-from app.core.config import Settings, get_settings
+from app.core.config import Settings, get_settings, resolve_data_dir
 from app.interfaces.cli import CLI
 from app.memory.short_term import ShortTermMemory
 from app.memory.persistent import SQLitePersistentMemory
@@ -56,18 +56,28 @@ def create_agent(settings: Optional[Settings] = None) -> Agent:
     provider = ProviderRouter.create_provider(settings=settings)
 
     # 2. Persistent Memory (Durable store: default SQLite)
+    import os
+
+    explicit_data_dir = getattr(settings, "data_dir", None) or (os.getenv("KRIS_DATA_DIR") or "").strip() or None
+    if explicit_data_dir:
+        data_dir = resolve_data_dir(explicit_data_dir)
+    elif settings.memory_backend.lower() == "sqlite" and settings.memory_db_path and settings.memory_db_path != ":memory:":
+        data_dir = Path(settings.memory_db_path).parent
+    else:
+        data_dir = PROJECT_ROOT / "data"
+
     persistent_memory = None
+    db_path = None
     if settings.memory_backend.lower() == "sqlite":
+        data_dir.mkdir(parents=True, exist_ok=True)
         db_path = settings.memory_db_path
         if not db_path:
-            db_dir = PROJECT_ROOT / "data"
-            db_dir.mkdir(parents=True, exist_ok=True)
-            db_path = str(db_dir / "kris_memory.db")
+            db_path = str(data_dir / "kris_memory.db")
         else:
             Path(db_path).parent.mkdir(parents=True, exist_ok=True)
         persistent_memory = SQLitePersistentMemory(db_path=db_path)
 
-    # 2b. Personal store (notes, to-dos, reminders) lives next to the memory database
+    # 2b. Personal store (notes, to-dos, reminders) lives under KRIS_DATA_DIR
     from app.personal import (
         DOCUMENT_TOOL_NAMES,
         PC_TOOL_NAMES,
@@ -80,8 +90,8 @@ def create_agent(settings: Optional[Settings] = None) -> Agent:
     )
     uploads_dir = None
     if settings.memory_backend.lower() == "sqlite":
-        personal_store = PersonalStore(str(Path(db_path).parent / "kris_personal.db"))
-        uploads_dir = Path(db_path).parent / "uploads"  # files added via the web page's upload button
+        personal_store = PersonalStore(str(data_dir / "kris_personal.db"))
+        uploads_dir = data_dir / "uploads"  # files added via the web page's upload button
     else:
         personal_store = PersonalStore(":memory:")
     # Document text must never leave this PC, so document tools exist only with local models
@@ -148,10 +158,10 @@ def create_agent(settings: Optional[Settings] = None) -> Agent:
             tool_registry.register(pc_tool)
     research_ledger = None
     if research_on:
-        # Every source a research tool returns is numbered for its turn and saved in data/kris_research.db
+        # Every source a research tool returns is numbered for its turn and saved in kris_research.db
         from app.research import ResearchStore, SourceLedger
         if settings.memory_backend.lower() == "sqlite":
-            research_store = ResearchStore(str(Path(db_path).parent / "kris_research.db"))
+            research_store = ResearchStore(str(data_dir / "kris_research.db"))
         else:
             research_store = ResearchStore(":memory:")
         research_ledger = SourceLedger(research_store)
@@ -246,7 +256,7 @@ def create_agent(settings: Optional[Settings] = None) -> Agent:
     digest_config = DigestConfig.from_env()
     if digest_config.enabled:
         if settings.memory_backend.lower() == "sqlite":
-            digest_db = str(Path(db_path).parent / "kris_digest.db")
+            digest_db = str(data_dir / "kris_digest.db")
         else:
             digest_db = ":memory:"
         digest_store = DigestStore(db_path=digest_db)
@@ -257,7 +267,11 @@ def create_agent(settings: Optional[Settings] = None) -> Agent:
 
     # Optional Cloud Brain (/deep): only built when KRIS_CLOUD_ENABLED=true and config is valid
     from app.cloud import create_cloud_service
-    agent.cloud, agent.cloud_reason = create_cloud_service(settings=settings)
+    agent.data_dir = data_dir
+    agent.cloud, agent.cloud_reason = create_cloud_service(
+        settings=settings,
+        data_dir=data_dir if explicit_data_dir else None,
+    )
 
     # Uploads only make sense when the document tools that read them exist
     agent.uploads_dir = uploads_dir if documents_enabled else None

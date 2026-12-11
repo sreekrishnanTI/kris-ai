@@ -17,6 +17,7 @@ from __future__ import annotations
 import datetime as dt
 import hmac
 import json
+import os
 import re
 import secrets
 import socket
@@ -27,7 +28,7 @@ from collections import deque
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterable, Optional
 from http.cookies import SimpleCookie
 from urllib.parse import parse_qs, unquote, urlsplit
 
@@ -556,13 +557,70 @@ def _phone_host_ok(host_header: str, port: int) -> bool:
     return is_private_client(host)
 
 
-def make_handler(app: KrisWebApp, port: int, phone: Any = None) -> type[BaseHTTPRequestHandler]:
-    """phone=None: the PC entrance (loopback only). With a PhoneAuth: the HTTPS phone entrance,
-    which additionally requires a home-network client address and a logged-in session."""
+def _normalize_allowed_hosts(entries: Iterable[str]) -> frozenset[str]:
+    hosts: set[str] = set()
+    for item in entries:
+        entry = str(item or "").strip().lower()
+        if not entry:
+            continue
+        if "://" in entry:
+            entry = urlsplit(entry).netloc.lower()
+        entry = entry.rstrip("/")
+        if entry.endswith(":443") and not entry.startswith("["):
+            entry = entry[:-4]
+        host_only = entry.strip("[]")
+        if host_only in {"127.0.0.1", "localhost", "::1"}:
+            continue
+        if entry:
+            hosts.add(entry)
+    return frozenset(hosts)
+
+
+def parse_allowed_hosts(raw: Optional[str] = None) -> frozenset[str]:
+    """Parse KRIS_ALLOWED_HOSTS comma-separated hostnames (empty by default)."""
+    val = raw if raw is not None else os.getenv("KRIS_ALLOWED_HOSTS", "")
+    return _normalize_allowed_hosts(val.split(","))
+
+
+def _match_remote_host(host_header: str, remote_hosts: frozenset[str]) -> Optional[str]:
+    """Return canonical allowed host if Host matches KRIS_ALLOWED_HOSTS (port 443 optional)."""
+    cleaned = (host_header or "").strip().lower()
+    if not cleaned or not remote_hosts:
+        return None
+    if cleaned in remote_hosts:
+        return cleaned
+    if cleaned.endswith(":443") and not cleaned.startswith("["):
+        bare = cleaned[:-4]
+        if bare in remote_hosts:
+            return bare
+    return None
+
+
+REMOTE_PASSWORD_REQUIRED_ERROR = (
+    "Remote access requires a password first. Run scripts/linux/set_password.sh on Linux "
+    "or 'Set Kris phone password.bat' on Windows."
+)
+
+
+def make_handler(
+    app: KrisWebApp,
+    port: int,
+    phone: Any = None,
+    allowed_hosts: Optional[Iterable[str]] = None,
+    remote_auth: Any = None,
+) -> type[BaseHTTPRequestHandler]:
+    """phone=None: loopback entrance (plus optional KRIS_ALLOWED_HOSTS behind PhoneAuth).
+    With a PhoneAuth: the HTTPS phone entrance, which requires a home-network client and login."""
     from app.web.phone import SESSION_DAYS, is_private_client
 
-    allowed_hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
-    allowed_origins = {f"http://{h}" for h in allowed_hosts}
+    loopback_hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+    loopback_origins = {f"http://{h}" for h in loopback_hosts}
+    remote_hosts = parse_allowed_hosts() if allowed_hosts is None else _normalize_allowed_hosts(allowed_hosts)
+
+    def _get_remote_auth() -> Any:
+        if remote_auth is not None:
+            return remote_auth
+        return getattr(getattr(app, "phone_access", None), "auth", None)
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "KRIS"
@@ -641,7 +699,8 @@ def make_handler(app: KrisWebApp, port: int, phone: Any = None) -> type[BaseHTTP
                 return False
             return True
 
-        def _handle_login(self) -> None:
+        def _handle_login(self, auth: Any = None, require_enabled: bool = True) -> None:
+            active_auth = auth or phone
             data = self._read_json()
             if data is None:
                 return
@@ -649,10 +708,13 @@ def make_handler(app: KrisWebApp, port: int, phone: Any = None) -> type[BaseHTTP
             if not isinstance(password, str) or not password or len(password) > 200:
                 self._json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Enter your password."})
                 return
-            if not phone.enabled:
+            if require_enabled and not active_auth.enabled:
                 self._json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "Phone access is switched off on the PC."})
                 return
-            token, reason = phone.login(self.client_address[0], password)
+            if not active_auth.has_password():
+                self._json(HTTPStatus.FORBIDDEN, {"ok": False, "error": REMOTE_PASSWORD_REQUIRED_ERROR})
+                return
+            token, reason = active_auth.login(self.client_address[0], password)
             if token is None:
                 self._json(HTTPStatus.UNAUTHORIZED, {"ok": False, "error": reason})
                 return
@@ -660,8 +722,9 @@ def make_handler(app: KrisWebApp, port: int, phone: Any = None) -> type[BaseHTTP
                       "Secure; HttpOnly; SameSite=Strict")
             self._send(HTTPStatus.OK, b'{"ok": true}', "application/json; charset=utf-8", {"Set-Cookie": cookie})
 
-        def _handle_logout(self) -> None:
-            phone.logout(self._session_token())
+        def _handle_logout(self, auth: Any = None) -> None:
+            active_auth = auth or phone
+            active_auth.logout(self._session_token())
             expired = f"{SESSION_COOKIE}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Strict"
             self._send(HTTPStatus.OK, b'{"ok": true}', "application/json; charset=utf-8", {"Set-Cookie": expired})
 
@@ -669,7 +732,46 @@ def make_handler(app: KrisWebApp, port: int, phone: Any = None) -> type[BaseHTTP
             self._send(status, json.dumps(payload).encode("utf-8"), "application/json; charset=utf-8")
 
         def _host_ok(self) -> bool:
-            return self.headers.get("Host", "") in allowed_hosts
+            return self.headers.get("Host", "") in loopback_hosts
+
+        def _remote_host(self) -> Optional[str]:
+            if phone is not None:
+                return None
+            return _match_remote_host(self.headers.get("Host", ""), remote_hosts)
+
+        def _remote_basic_ok(self) -> bool:
+            """Check allowed remote Host, https:// Origin, and that a password is configured."""
+            matched = self._remote_host()
+            if not matched:
+                self._json(HTTPStatus.FORBIDDEN, {"error": "Forbidden host."})
+                return False
+            host_header = self.headers.get("Host", "").strip().lower()
+            origin = self.headers.get("Origin")
+            if origin is not None:
+                valid_origins = {f"https://{matched}", f"https://{host_header}"}
+                if origin.lower() not in valid_origins:
+                    self._json(HTTPStatus.FORBIDDEN, {"error": "Forbidden origin."})
+                    return False
+            auth = _get_remote_auth()
+            if auth is None or not auth.has_password():
+                self._json(HTTPStatus.FORBIDDEN, {"error": REMOTE_PASSWORD_REQUIRED_ERROR})
+                return False
+            return True
+
+        def _remote_guard(self, require_token: bool) -> bool:
+            if not self._remote_basic_ok():
+                return False
+            auth = _get_remote_auth()
+            if not auth.session_ok(self._session_token()):
+                if self.command == "GET" and urlsplit(self.path).path == "/":
+                    self._send(HTTPStatus.SEE_OTHER, b"", "text/plain", {"Location": "/login"})
+                else:
+                    self._json(HTTPStatus.UNAUTHORIZED, {"error": "Please log in."})
+                return False
+            if require_token and not self._token_ok():
+                self._json(HTTPStatus.UNAUTHORIZED, {"error": "Missing or invalid token."})
+                return False
+            return True
 
         def _phone_guard(self) -> bool:
             if not self._phone_basic_ok():
@@ -694,11 +796,13 @@ def make_handler(app: KrisWebApp, port: int, phone: Any = None) -> type[BaseHTTP
                     self._json(HTTPStatus.UNAUTHORIZED, {"error": "Missing or invalid token."})
                     return False
                 return True
+            if self._remote_host():
+                return self._remote_guard(require_token)
             if not self._host_ok():
                 self._json(HTTPStatus.FORBIDDEN, {"error": "Forbidden host."})
                 return False
             origin = self.headers.get("Origin")
-            if origin is not None and origin not in allowed_origins:
+            if origin is not None and origin not in loopback_origins:
                 self._json(HTTPStatus.FORBIDDEN, {"error": "Forbidden origin."})
                 return False
             if require_token and not self._token_ok():
@@ -782,8 +886,10 @@ def make_handler(app: KrisWebApp, port: int, phone: Any = None) -> type[BaseHTTP
         # ---- routes -------------------------------------------------------------
         def do_GET(self) -> None:  # noqa: N802 (stdlib naming)
             url = urlsplit(self.path)
-            if phone is not None and url.path == "/login":
-                if self._phone_basic_ok():
+            is_remote = self._remote_host() is not None
+            if url.path == "/login" and (phone is not None or is_remote):
+                ok = self._phone_basic_ok() if phone is not None else self._remote_basic_ok()
+                if ok:
                     self._send(HTTPStatus.OK, LOGIN_PATH.read_bytes(), "text/html; charset=utf-8")
                 return
             if url.path == "/healthz":
@@ -792,15 +898,23 @@ def make_handler(app: KrisWebApp, port: int, phone: Any = None) -> type[BaseHTTP
                 return
             if url.path == "/":
                 if self._guard(require_token=False):
-                    self._send(HTTPStatus.OK, app.render_page(phone=phone is not None), "text/html; charset=utf-8")
+                    self._send(
+                        HTTPStatus.OK,
+                        app.render_page(phone=(phone is not None or is_remote)),
+                        "text/html; charset=utf-8",
+                    )
                 return
             if url.path in _APP_FILES:
                 # Home-screen app files hold nothing private, and browsers fetch them without the page's
                 # token or (for the manifest) the login cookie, so only the host checks apply.
-                if (phone is not None and self._phone_basic_ok()) or (phone is None and self._host_ok()):
+                if (
+                    (phone is not None and self._phone_basic_ok())
+                    or (is_remote and self._remote_basic_ok())
+                    or (phone is None and not is_remote and self._host_ok())
+                ):
                     body, content_type = _APP_FILES[url.path]()
                     self._send(HTTPStatus.OK, body, content_type)
-                elif phone is None:
+                elif phone is None and not is_remote:
                     self._json(HTTPStatus.FORBIDDEN, {"error": "Forbidden host."})
                 return
             if not url.path.startswith("/api/"):
@@ -826,9 +940,19 @@ def make_handler(app: KrisWebApp, port: int, phone: Any = None) -> type[BaseHTTP
 
         def do_POST(self) -> None:  # noqa: N802
             path = urlsplit(self.path).path
-            if phone is not None and path in {"/login", "/logout"}:
-                if self._phone_basic_ok():
-                    self._handle_login() if path == "/login" else self._handle_logout()
+            is_remote = self._remote_host() is not None
+            if path in {"/login", "/logout"} and (phone is not None or is_remote):
+                if phone is not None:
+                    if self._phone_basic_ok():
+                        self._handle_login() if path == "/login" else self._handle_logout()
+                else:
+                    if self._remote_basic_ok():
+                        auth = _get_remote_auth()
+                        (
+                            self._handle_login(auth=auth, require_enabled=False)
+                            if path == "/login"
+                            else self._handle_logout(auth=auth)
+                        )
                 return
             if not self._guard(require_token=True):
                 return
@@ -891,12 +1015,22 @@ class _LoopbackServer(ThreadingHTTPServer):
     allow_reuse_address = sys.platform != "win32"
 
 
-def create_server(app: KrisWebApp, port: int) -> ThreadingHTTPServer:
+def create_server(
+    app: KrisWebApp,
+    port: int,
+    allowed_hosts: Optional[Iterable[str]] = None,
+    remote_auth: Any = None,
+) -> ThreadingHTTPServer:
     """Create (but do not start) the HTTP server bound to loopback only."""
-    server = _LoopbackServer(("127.0.0.1", port), make_handler(app, port))
+    server = _LoopbackServer(
+        ("127.0.0.1", port),
+        make_handler(app, port, allowed_hosts=allowed_hosts, remote_auth=remote_auth),
+    )
     if port == 0:  # tests: rebuild handler with the real assigned port
         actual = server.server_address[1]
-        server.RequestHandlerClass = make_handler(app, actual)
+        server.RequestHandlerClass = make_handler(
+            app, actual, allowed_hosts=allowed_hosts, remote_auth=remote_auth
+        )
     server.daemon_threads = True
     return server
 

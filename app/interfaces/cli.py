@@ -216,11 +216,14 @@ class CLI:
                         lines = [f"  {short_path(d.path, roots)}  ({d.size_kb} KB)" for d in docs] or ["  (none)"]
                         out("\nDOCUMENTS" + (f" matching '{arg}'" if arg else "") + ":\n" + "\n".join(lines) + "\n")
             elif cmd == "/backup":
-                from app.core.config import PROJECT_ROOT
+                from app.core.config import resolve_data_dir
                 from app.personal.backup import BackupError, create_backup
 
                 uploads = getattr(self._agent, "uploads_dir", None)
-                default_dir = (Path(uploads).parent if uploads else PROJECT_ROOT / "data") / "backups"
+                base_dir = getattr(self._agent, "data_dir", None) or (
+                    Path(uploads).parent if uploads else resolve_data_dir()
+                )
+                default_dir = Path(base_dir) / "backups"
                 try:
                     path = create_backup(Path(arg.strip('" ')) if arg else default_dir, store,
                                          getattr(self._agent, "persistent_memory", None), uploads)
@@ -309,7 +312,7 @@ class CLI:
 
     def _handle_cloud_command(self, cmd: str, arg: str) -> bool:
         """/deep <question> and /cloud: explicit confirmation-gated cloud queries and status."""
-        from app.cloud import CLOUD_ENABLE_INSTRUCTIONS, CloudConfig, CloudLog, record_cloud_turn
+        from app.cloud import CLOUD_ENABLE_INSTRUCTIONS, CloudConfig, CloudLog, default_cloud_log_path, record_cloud_turn
         from app.providers.base import InvalidRequestError
 
         out = self._output_fn
@@ -337,7 +340,7 @@ class CLI:
                     f"  Model:    {summary['model']}",
                     f"  Base URL: {summary['base_url']}",
                 ]
-                entries = CloudLog().recent(10)
+                entries = CloudLog(default_cloud_log_path(getattr(self._agent, "data_dir", None))).recent(10)
 
             lines.append("\nRecent cloud sends (last 10):")
             if not entries:

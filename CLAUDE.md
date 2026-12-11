@@ -65,6 +65,12 @@ tested phases. Each phase/step ends with a report in `docs/` and waits for his e
   - Package `app/cloud/` (`context.py`, `pending.py`, `log.py`, `service.py`): confirmation-gated `/deep`, exclusions for attachments/documents/tools/memory/notes/reminders/to-dos, 5-minute single-use pending store (max 5), metadata-only `data/logs/cloud_sends.jsonl`.
   - Wired into `app/main.py` (`agent.cloud`, off by default), `app/interfaces/cli.py` (`/deep`, `/cloud`, `/help`), `app/web/server.py` (`/deep` preview, `/api/cloud/confirm`, `/api/cloud/cancel`, `/api/stop`), and `.env.example`.
   - Full suite on Windows venv: 868 tests OK, 1 skipped (live Gemini).
+- **Phase 10 Step 1 done (2026-12-10): Portable KRIS & Tailscale remote access** — `docs/PHASE_10_STEP_1_REPORT.md`.
+  - Cross-platform: lazy `ctypes`/`wintypes` and `getattr(os, "startfile", None)` in `pc.py`/`tools.py`, Linux-safe `notifier.py` logging, `Path` in `documents.py`, headless / no-display browser guard in `app/web/__main__.py`.
+  - One data folder (`KRIS_DATA_DIR`, defaulting to `<project>/data`, while `MEMORY_DB_PATH` still wins for `kris_memory.db` only) across DBs, logs, uploads, voice models, `tls`, and `phone.json`.
+  - Linux scripts & systemd unit in `scripts/linux/` (LF endings) + `docs/MOVING_KRIS.md`.
+  - Tailscale Serve remote access (`KRIS_ALLOWED_HOSTS`, `PhoneAuth` login + `https://` origin check + clear refusal if no password set, loopback unchanged).
+  - Full suite on Windows venv: 884 tests OK, 1 skipped (live Gemini).
 
 ## Longer roadmap (agreed in chat, not started)
 Research Mode steps 3–7 → Claude API as optional "cloud brain" (`/deep`, ask before sending, never train on its

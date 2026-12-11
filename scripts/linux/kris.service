@@ -1,0 +1,28 @@
+# systemd unit template for KRIS AI (Linux headless web server).
+#
+# Install instructions (run as a user with sudo):
+#   1. Edit User, WorkingDirectory, ExecStart, and KRIS_DATA_DIR below if your folder is not /home/ubuntu/kris.
+#   2. Copy this file:
+#        sudo cp /home/ubuntu/kris/scripts/linux/kris.service /etc/systemd/system/kris.service
+#   3. Reload and start:
+#        sudo systemctl daemon-reload
+#        sudo systemctl enable --now kris
+#   4. Check status and logs:
+#        sudo systemctl status kris
+#        journalctl -u kris -f
+
+[Unit]
+Description=KRIS AI Local Web Service
+After=network.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/home/ubuntu/kris
+ExecStart=/home/ubuntu/kris/venv/bin/python -m app.web --no-browser
+Environment=KRIS_HEADLESS=true
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

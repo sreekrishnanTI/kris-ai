@@ -276,9 +276,9 @@ class PhoneAccess:
 
 
 def default_auth_path() -> Path:
-    from app.core.config import PROJECT_ROOT
+    from app.core.config import resolve_data_dir
 
-    return PROJECT_ROOT / "data" / "phone.json"
+    return resolve_data_dir() / "phone.json"
 
 
 def _cli(argv: list[str]) -> int:
@@ -286,6 +286,12 @@ def _cli(argv: list[str]) -> int:
     if argv[:1] != ["set-password"]:
         print("Usage: python -m app.web.phone set-password")
         return 2
+    try:
+        from app.core.config import get_settings
+
+        get_settings()  # loads .env so KRIS_DATA_DIR is respected
+    except Exception:
+        pass
     auth = PhoneAuth(default_auth_path())
     first = getpass.getpass(f"New phone password for Kris (at least {MIN_PASSWORD_LENGTH} characters): ")
     if getpass.getpass("Type it again: ") != first:

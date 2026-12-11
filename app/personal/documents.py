@@ -312,5 +312,5 @@ def short_path(path: str, roots: Optional[list[Path]] = None) -> str:
     p = Path(path)
     for root in roots or []:
         if p.is_relative_to(root):
-            return f"{root.name}\\{p.relative_to(root)}"
+            return str(Path(root.name) / p.relative_to(root))
     return path
