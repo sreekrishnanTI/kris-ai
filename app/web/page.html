@@ -1099,8 +1099,11 @@ async function send(spoken) {
 /* ---- Cloud brain (/deep): nothing leaves this PC until "Send to cloud" is pressed ---- */
 function renderCloudConfirm(c) {
   const card = el("div", "cloud-card");
+  const fb = Array.isArray(c.fallback_models) && c.fallback_models.length
+    ? " (fallback: " + c.fallback_models.join(", ") + ")"
+    : "";
   card.append(el("h3", null, "Send this question to the cloud?"),
-              el("div", "sub", c.label + " · " + c.model + " · " + c.chars + " characters"));
+              el("div", "sub", c.label + " · " + c.model + fb + " · " + c.chars + " characters"));
   card.appendChild(el("blockquote", null, c.question || ""));
   const included = c.included || [];
   if (included.length) {
@@ -1464,8 +1467,11 @@ function showLiveConsent(r) {
   const box = $("liveConsent");
   box.innerHTML = "";
   const card = el("div", "cloud-card");
+  const fb = Array.isArray(r.fallback_models) && r.fallback_models.length
+    ? " (fallback: " + r.fallback_models.join(", ") + ")"
+    : "";
   card.append(el("h3", null, "Use the cloud for this live talk?"),
-    el("div", "sub", r.label + " · " + r.model),
+    el("div", "sub", r.label + " · " + r.model + fb),
     el("div", "safe", "What you say in this live session (and its last few turns) goes to the cloud. Never your notes, reminders, files, saved memory or normal chats."));
   const actions = el("div", "actions");
   const go = el("button", "go", "Agree for this session"), no = el("button", "no", "Use local instead");

@@ -65,6 +65,10 @@ tested phases. Each phase/step ends with a report in `docs/` and waits for his e
   - Package `app/cloud/` (`context.py`, `pending.py`, `log.py`, `service.py`): confirmation-gated `/deep`, exclusions for attachments/documents/tools/memory/notes/reminders/to-dos, 5-minute single-use pending store (max 5), metadata-only `data/logs/cloud_sends.jsonl`.
   - Wired into `app/main.py` (`agent.cloud`, off by default), `app/interfaces/cli.py` (`/deep`, `/cloud`, `/help`), `app/web/server.py` (`/deep` preview, `/api/cloud/confirm`, `/api/cloud/cancel`, `/api/stop`), and `.env.example`.
   - Full suite on Windows venv: 868 tests OK, 1 skipped (live Gemini).
+- **Phase 9 Step 2 done (2026-12-16): cloud fallback models** — `docs/PHASE_9_STEP_2_REPORT.md`. `KRIS_CLOUD_FALLBACK_MODELS`
+  (max 3): stream error/5xx/429/timeout before any text → retry once (not on timeout) → next model; OmniRoute's
+  401 `provider_not_configured` (blocked model) also falls back, a plain 401 never does. Real answering model shown
+  and logged; consent cards list fallbacks. OmniRoute combo `kris-deep` also exists (optional). 928 tests OK.
 - **Phase 10 Step 1 done (2026-12-10): Portable KRIS & Tailscale remote access** — `docs/PHASE_10_STEP_1_REPORT.md`.
   - Cross-platform: lazy `ctypes`/`wintypes` and `getattr(os, "startfile", None)` in `pc.py`/`tools.py`, Linux-safe `notifier.py` logging, `Path` in `documents.py`, headless / no-display browser guard in `app/web/__main__.py`.
   - One data folder (`KRIS_DATA_DIR`, defaulting to `<project>/data`, while `MEMORY_DB_PATH` still wins for `kris_memory.db` only) across DBs, logs, uploads, voice models, `tls`, and `phone.json`.

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import os
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Optional, Sequence
@@ -23,6 +24,7 @@ from app.providers.base import (
 from app.providers.openai_compat_provider import (
     OpenAICompatibleProvider,
     validate_cloud_base_url,
+    validate_cloud_fallback_models,
     validate_cloud_model,
 )
 from app.visuals import validate_visuals
@@ -64,6 +66,15 @@ def _safe_url_for_display(raw_url: str) -> str:
         return cleaned
 
 
+def parse_fallback_models_env(raw: str, primary_model: str = "") -> tuple[str, ...]:
+    """Parse KRIS_CLOUD_FALLBACK_MODELS comma list into validated, deduped fallback models (max 3)."""
+    cleaned = (raw or "").strip()
+    if not cleaned:
+        return ()
+    parts = [part.strip() for part in cleaned.split(",") if part.strip()]
+    return validate_cloud_fallback_models(parts, primary_model=primary_model)
+
+
 @dataclass(frozen=True)
 class CloudConfig:
     enabled: bool = False
@@ -73,6 +84,7 @@ class CloudConfig:
     name: str = DEFAULT_CLOUD_NAME
     timeout: float = DEFAULT_CLOUD_TIMEOUT
     history_messages: int = DEFAULT_CLOUD_HISTORY_MESSAGES
+    fallback_models: tuple[str, ...] = ()
 
     @classmethod
     def inspect_env(cls) -> tuple[bool, str, dict[str, Any]]:
@@ -84,6 +96,7 @@ class CloudConfig:
         enabled = os.getenv("KRIS_CLOUD_ENABLED", "false").strip().lower() in {"true", "1", "yes"}
         base_url = (os.getenv("KRIS_CLOUD_BASE_URL") or DEFAULT_CLOUD_BASE_URL).strip()
         model = (os.getenv("KRIS_CLOUD_MODEL") or "").strip()
+        raw_fallbacks = os.getenv("KRIS_CLOUD_FALLBACK_MODELS") or ""
         name = (os.getenv("KRIS_CLOUD_NAME") or DEFAULT_CLOUD_NAME).strip() or DEFAULT_CLOUD_NAME
         raw_timeout = (os.getenv("KRIS_CLOUD_TIMEOUT") or str(int(DEFAULT_CLOUD_TIMEOUT))).strip()
         raw_history = (os.getenv("KRIS_CLOUD_HISTORY_MESSAGES") or str(DEFAULT_CLOUD_HISTORY_MESSAGES)).strip()
@@ -92,6 +105,7 @@ class CloudConfig:
             "enabled": enabled,
             "label": name,
             "model": model or "(not set)",
+            "fallback_models": [p.strip() for p in raw_fallbacks.split(",") if p.strip()],
             "base_url": _safe_url_for_display(base_url),
         }
         if not enabled:
@@ -99,7 +113,9 @@ class CloudConfig:
 
         try:
             validate_cloud_base_url(base_url)
-            validate_cloud_model(model)
+            validated_model = validate_cloud_model(model)
+            fallbacks = parse_fallback_models_env(raw_fallbacks, primary_model=validated_model)
+            summary["fallback_models"] = list(fallbacks)
             timeout = float(raw_timeout)
             if not (1.0 <= timeout <= 600.0):
                 raise ValueError("KRIS_CLOUD_TIMEOUT must be between 1 and 600 seconds.")
@@ -120,6 +136,7 @@ class CloudConfig:
         base_url = (os.getenv("KRIS_CLOUD_BASE_URL") or DEFAULT_CLOUD_BASE_URL).strip()
         api_key = (os.getenv("KRIS_CLOUD_API_KEY") or "").strip()
         model = (os.getenv("KRIS_CLOUD_MODEL") or "").strip()
+        raw_fallbacks = os.getenv("KRIS_CLOUD_FALLBACK_MODELS") or ""
         name = (os.getenv("KRIS_CLOUD_NAME") or DEFAULT_CLOUD_NAME).strip() or DEFAULT_CLOUD_NAME
 
         if not enabled:
@@ -133,6 +150,7 @@ class CloudConfig:
 
         validated_url = validate_cloud_base_url(base_url)
         validated_model = validate_cloud_model(model)
+        validated_fallbacks = parse_fallback_models_env(raw_fallbacks, primary_model=validated_model)
 
         raw_timeout = (os.getenv("KRIS_CLOUD_TIMEOUT") or str(int(DEFAULT_CLOUD_TIMEOUT))).strip()
         try:
@@ -162,6 +180,7 @@ class CloudConfig:
             name=name,
             timeout=timeout,
             history_messages=history,
+            fallback_models=validated_fallbacks,
         )
 
 
@@ -198,6 +217,7 @@ class CloudService:
             self.config.history_messages,
             model=self.config.model,
             label=self.config.name,
+            fallback_models=self.config.fallback_models,
             profile=active_profile,
         )
         req_id = self.pending.create(question, messages, preview)
@@ -281,9 +301,10 @@ class CloudService:
             )
             return False, err_msg, preview, req.question
 
+        used_model = (getattr(resp, "model", None) or "").strip() or self.config.model
         validated_content = validate_visuals(resp.content.strip())
         self.log.record(
-            model=self.config.model,
+            model=used_model,
             label=self.config.name,
             purpose="deep",
             chars=preview.chars,
@@ -291,7 +312,8 @@ class CloudService:
             ok=True,
             custom_secrets=custom_secrets,
         )
-        return True, validated_content, preview, req.question
+        actual_preview = dataclasses.replace(preview, model=used_model)
+        return True, validated_content, actual_preview, req.question
 
 
 def create_cloud_service(
@@ -312,6 +334,7 @@ def create_cloud_service(
             api_key=config.api_key,
             settings=settings,
             timeout=config.timeout,
+            fallback_models=config.fallback_models,
         )
         log = CloudLog(default_cloud_log_path(data_dir))
         service = CloudService(config=config, provider=provider, log=log, personal_store=personal_store)

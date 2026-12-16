@@ -70,6 +70,7 @@ class CloudPreview:
     label: str
     chars: int
     history: int
+    fallback_models: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -77,6 +78,7 @@ class CloudPreview:
             "label": self.label,
             "chars": self.chars,
             "history": self.history,
+            "fallback_models": list(self.fallback_models),
         }
 
     def format_text(self) -> str:
@@ -85,8 +87,11 @@ class CloudPreview:
             if self.history == 0
             else f"{self.history} recent chat message" + ("s" if self.history != 1 else "")
         )
+        models_label = self.model
+        if self.fallback_models:
+            models_label += " (fallback: " + ", ".join(self.fallback_models) + ")"
         return (
-            f"Send this question to cloud ({self.label} · {self.model})?\n"
+            f"Send this question to cloud ({self.label} · {models_label})?\n"
             f"  Payload: {self.chars} characters ({hist_label}; "
             f"no files, notes, reminders, or saved memory)."
         )
@@ -147,6 +152,7 @@ def build_cloud_messages(
     *,
     model: str = "",
     label: str = "",
+    fallback_models: tuple[str, ...] = (),
     profile: Optional[Mapping[str, Any]] = None,
 ) -> tuple[list[Message], CloudPreview]:
     """Build sanitized messages and confirmation preview for a cloud /deep request."""
@@ -184,5 +190,6 @@ def build_cloud_messages(
         label=label,
         chars=total_chars,
         history=len(selected_history),
+        fallback_models=tuple(fallback_models),
     )
     return messages, preview

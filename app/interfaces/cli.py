@@ -320,11 +320,14 @@ class CLI:
 
         if cmd == "/cloud":
             if cloud is not None:
+                fallbacks = getattr(cloud.config, "fallback_models", ()) or ()
+                fb_display = ", ".join(fallbacks) if fallbacks else "(none)"
                 lines = [
                     "CLOUD BRAIN STATUS:",
                     "  Status:   enabled",
                     f"  Label:    {cloud.config.name}",
                     f"  Model:    {cloud.config.model}",
+                    f"  Fallback: {fb_display}",
                     f"  Base URL: {cloud.config.base_url}",
                     f"  Timeout:  {cloud.config.timeout:g}s",
                     f"  History:  up to {cloud.config.history_messages} recent chat messages",
@@ -333,11 +336,14 @@ class CLI:
             else:
                 _, env_reason, summary = CloudConfig.inspect_env()
                 reason = getattr(self._agent, "cloud_reason", None) or env_reason
+                fallbacks = summary.get("fallback_models") or []
+                fb_display = ", ".join(fallbacks) if fallbacks else "(none)"
                 lines = [
                     "CLOUD BRAIN STATUS:",
                     f"  Status:   {reason}",
                     f"  Label:    {summary['label']}",
                     f"  Model:    {summary['model']}",
+                    f"  Fallback: {fb_display}",
                     f"  Base URL: {summary['base_url']}",
                 ]
                 entries = CloudLog(default_cloud_log_path(getattr(self._agent, "data_dir", None))).recent(10)

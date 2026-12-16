@@ -11,7 +11,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, Sequence
 
 from app.core.config import Settings
 from app.core.logging import get_logger
@@ -32,8 +32,8 @@ from app.providers.base import (
 logger = get_logger("provider.openai_compat")
 
 DEFAULT_TIMEOUT_SECONDS = 60.0
-MAX_REQUEST_ATTEMPTS = 2
 DEFAULT_RETRY_BACKOFF_SECONDS = 0.5
+MAX_FALLBACK_MODELS = 3
 _LOCAL_HTTP_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 _ALLOWED_ROLES = frozenset({MessageRole.SYSTEM, MessageRole.USER, MessageRole.ASSISTANT})
 
@@ -81,8 +81,48 @@ def validate_cloud_model(model: str) -> str:
     return cleaned
 
 
+def validate_cloud_fallback_models(
+    models: Optional[Sequence[str]],
+    primary_model: str = "",
+) -> tuple[str, ...]:
+    """Validate optional fallback models (each checked via validate_cloud_model, deduped, max 3)."""
+    if not models:
+        return ()
+    if isinstance(models, str):
+        raise InvalidRequestError("fallback_models must be a list or sequence of model names.")
+    primary_clean = (primary_model or "").strip()
+    deduped: list[str] = []
+    seen: set[str] = {primary_clean} if primary_clean else set()
+    for raw in models:
+        validated = validate_cloud_model(raw)
+        if validated not in seen:
+            seen.add(validated)
+            deduped.append(validated)
+    return tuple(deduped[:MAX_FALLBACK_MODELS])
+
+
+class _RetryableStreamError(ProviderUnavailableError):
+    """Stream error chunk or transient failure raised before any token was emitted."""
+
+
+def _short_failure_reason(exc: BaseException) -> str:
+    """Return a concise sanitized failure reason for WARNING logs (no prompt/secrets)."""
+    if isinstance(exc, ProviderTimeoutError):
+        return "timeout"
+    if isinstance(exc, ProviderRateLimitError):
+        return "rate limit HTTP 429"
+    code = getattr(exc, "_http_code", None)
+    if code is not None:
+        return f"HTTP {code}"
+    if isinstance(exc, _RetryableStreamError):
+        return "stream error"
+    return type(exc).__name__
+
+
 class OpenAICompatibleProvider(AIProvider):
-    """OpenAI-compatible /chat/completions provider with SSE streaming and secret scrubbing."""
+    """OpenAI-compatible /chat/completions provider with SSE streaming, fallback models, and secret scrubbing."""
+
+    supports_stop_check = True
 
     def __init__(
         self,
@@ -91,14 +131,18 @@ class OpenAICompatibleProvider(AIProvider):
         api_key: str = "",
         settings: Optional[Settings] = None,
         timeout: float = DEFAULT_TIMEOUT_SECONDS,
+        fallback_models: Optional[Sequence[str]] = None,
     ) -> None:
         validated_model = validate_cloud_model(model)
         validated_url = validate_cloud_base_url(base_url)
+        validated_fallbacks = validate_cloud_fallback_models(fallback_models, primary_model=validated_model)
         super().__init__(model=validated_model, settings=settings)
 
         self.base_url: str = validated_url
         self._api_key: str = (api_key or "").strip()
         self.timeout: float = max(1.0, float(timeout))
+        self.fallback_models: tuple[str, ...] = validated_fallbacks
+        self.last_model_used: str = validated_model
         self.on_token: Optional[Callable[[str], None]] = None
 
     def __repr__(self) -> str:
@@ -106,6 +150,7 @@ class OpenAICompatibleProvider(AIProvider):
         return (
             f"OpenAICompatibleProvider("
             f"model={self.model!r}, "
+            f"fallback_models={self.fallback_models!r}, "
             f"base_url={self.base_url!r}, "
             f"api_key={masked!r}, "
             f"timeout={self.timeout}"
@@ -137,18 +182,19 @@ class OpenAICompatibleProvider(AIProvider):
         self,
         messages: list[Message],
         tools: Optional[list[dict[str, Any]]] = None,
+        *,
+        stop_check: Optional[Callable[[], None]] = None,
     ) -> ProviderResponse:
-        """Send chat completion request to OpenAI-compatible endpoint (tools never sent)."""
+        """Send chat completion request to OpenAI-compatible endpoint (tools never sent).
+
+        Retries the primary model once on stream error/5xx/429 before any token is emitted
+        (timeouts skip retry), then falls back sequentially through fallback_models.
+        """
+        self.last_model_used = self.model
         self.validate_messages(messages)
         formatted_messages = self._convert_messages(messages)
 
         stream = self.on_token is not None
-        payload: dict[str, Any] = {
-            "model": self.model,
-            "messages": formatted_messages,
-            "stream": stream,
-        }
-        request_body = json.dumps(payload).encode("utf-8")
         endpoint_url = f"{self.base_url}/chat/completions"
 
         headers: dict[str, str] = {
@@ -157,13 +203,23 @@ class OpenAICompatibleProvider(AIProvider):
         if self._api_key:
             headers["Authorization"] = f"Bearer {self._api_key}"
 
-        for attempt in range(1, MAX_REQUEST_ATTEMPTS + 1):
+        def _invoke_once(target_model: str) -> tuple[ProviderResponse, bool]:
+            """Execute one HTTP request for target_model; returns (response, emitted_any)."""
+            if stop_check is not None:
+                stop_check()
+            payload: dict[str, Any] = {
+                "model": target_model,
+                "messages": formatted_messages,
+                "stream": stream,
+            }
+            request_body = json.dumps(payload).encode("utf-8")
             req = urllib.request.Request(
                 url=endpoint_url,
                 data=request_body,
                 headers=headers,
                 method="POST",
             )
+            emitted_flag = [False]
             try:
                 with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                     if stream:
@@ -171,18 +227,19 @@ class OpenAICompatibleProvider(AIProvider):
                         ctype = (resp_headers.get("Content-Type", "") if resp_headers else "").lower()
                         if "application/json" in ctype and "text/event-stream" not in ctype:
                             raw_json = json.loads(resp.read().decode("utf-8"))
-                            parsed = self._parse_response(raw_json)
+                            parsed = self._parse_response(raw_json, model_name=target_model)
                             if parsed.content and self.on_token is not None:
                                 try:
                                     self.on_token(parsed.content)
+                                    emitted_flag[0] = True
                                 except Exception as exc:
                                     if getattr(exc, "stops_stream", False):
                                         raise
-                            return parsed
-                        return self._read_sse_stream(resp)
+                            return parsed, emitted_flag[0]
+                        return self._read_sse_stream(resp, target_model, emitted_flag), emitted_flag[0]
                     raw_bytes = resp.read()
                     raw_json = json.loads(raw_bytes.decode("utf-8"))
-                    return self._parse_response(raw_json)
+                    return self._parse_response(raw_json, model_name=target_model), False
             except urllib.error.HTTPError as http_err:
                 try:
                     raw_err = ""
@@ -194,15 +251,17 @@ class OpenAICompatibleProvider(AIProvider):
                     if len(safe_err) > 300:
                         safe_err = safe_err[:300] + "..."
 
-                    if 500 <= http_err.code < 600 and attempt < MAX_REQUEST_ATTEMPTS:
-                        logger.warning(
-                            "Transient cloud server error (HTTP %d) on attempt %d/%d; retrying...",
-                            http_err.code,
-                            attempt,
-                            MAX_REQUEST_ATTEMPTS,
+                    if http_err.code in (401, 403) and "provider_not_configured" in raw_err:
+                        # OmniRoute answers 401 "No active credentials for provider" when it has
+                        # locked out one model or opened its circuit breaker. The key itself is
+                        # fine, so go straight to the next fallback model (no same-model retry).
+                        blocked = ProviderUnavailableError(
+                            f"Cloud model {target_model} is blocked by the router (HTTP {http_err.code})."
                         )
-                        time.sleep(DEFAULT_RETRY_BACKOFF_SECONDS)
-                        continue
+                        setattr(blocked, "_http_code", http_err.code)
+                        setattr(blocked, "_emitted_any", emitted_flag[0])
+                        setattr(blocked, "_skip_same_model_retry", True)
+                        raise blocked from http_err
 
                     if http_err.code in (401, 403):
                         raise ProviderAuthenticationError(
@@ -213,19 +272,24 @@ class OpenAICompatibleProvider(AIProvider):
                         retry_after = extract_retry_after(
                             getattr(http_err, "headers", None) or getattr(http_err, "hdrs", None)
                         )
-                        raise ProviderRateLimitError(
+                        err_429 = ProviderRateLimitError(
                             "Cloud provider rate limit exceeded (HTTP 429).",
                             retry_after=retry_after,
-                        ) from http_err
+                        )
+                        setattr(err_429, "_http_code", 429)
+                        raise err_429 from http_err
 
                     if http_err.code == 400:
                         raise InvalidRequestError(
                             f"Cloud provider rejected request (HTTP 400): {safe_err}"
                         ) from http_err
 
-                    raise ProviderUnavailableError(
+                    err_unavail = ProviderUnavailableError(
                         f"Cloud provider error (HTTP {http_err.code}): {safe_err}"
-                    ) from http_err
+                    )
+                    setattr(err_unavail, "_http_code", http_err.code)
+                    setattr(err_unavail, "_emitted_any", emitted_flag[0])
+                    raise err_unavail from http_err
                 finally:
                     try:
                         http_err.close()
@@ -234,35 +298,120 @@ class OpenAICompatibleProvider(AIProvider):
             except urllib.error.URLError as url_err:
                 reason = self._sanitize(str(url_err.reason))
                 if "timed out" in reason.lower():
-                    raise ProviderTimeoutError(
+                    to_exc = ProviderTimeoutError(
                         f"Cloud provider request timed out after {self.timeout}s.",
                         timeout=self.timeout,
-                    ) from url_err
-                raise ProviderUnavailableError(
+                    )
+                    setattr(to_exc, "_emitted_any", emitted_flag[0])
+                    raise to_exc from url_err
+                unavail_exc = ProviderUnavailableError(
                     f"Could not reach cloud provider at {self.base_url}: {reason}"
-                ) from url_err
+                )
+                setattr(unavail_exc, "_emitted_any", emitted_flag[0])
+                raise unavail_exc from url_err
             except TimeoutError as to_err:
-                raise ProviderTimeoutError(
+                to_exc = ProviderTimeoutError(
                     f"Cloud provider request timed out after {self.timeout}s.",
                     timeout=self.timeout,
-                ) from to_err
+                )
+                setattr(to_exc, "_emitted_any", emitted_flag[0])
+                raise to_exc from to_err
             except json.JSONDecodeError as json_err:
-                raise ProviderUnavailableError(
+                json_exc = ProviderUnavailableError(
                     f"Cloud provider returned invalid JSON: {self._sanitize(str(json_err))}"
-                ) from json_err
+                )
+                setattr(json_exc, "_emitted_any", emitted_flag[0])
+                raise json_exc from json_err
             except Exception as exc:
                 if getattr(exc, "stops_stream", False):
                     raise
-                if isinstance(exc, (InvalidRequestError, ProviderUnavailableError)):
+                if isinstance(exc, (InvalidRequestError, ProviderAuthenticationError)):
                     raise
-                raise ProviderUnavailableError(
+                if isinstance(exc, ProviderUnavailableError):
+                    if not hasattr(exc, "_emitted_any"):
+                        setattr(exc, "_emitted_any", emitted_flag[0])
+                    raise
+                wrapped = ProviderUnavailableError(
                     f"Unexpected cloud provider error: {type(exc).__name__}: {self._sanitize(str(exc))}"
-                ) from exc
+                )
+                setattr(wrapped, "_emitted_any", emitted_flag[0])
+                raise wrapped from exc
 
-        raise ProviderUnavailableError("Cloud provider request failed after retries.")
+        def _is_retryable(exc: BaseException) -> bool:
+            if getattr(exc, "stops_stream", False):
+                return False
+            if isinstance(exc, (InvalidRequestError, ProviderAuthenticationError)):
+                return False
+            if getattr(exc, "_emitted_any", False):
+                return False
+            return isinstance(exc, (ProviderUnavailableError, ProviderRateLimitError, ProviderTimeoutError))
 
-    def _read_sse_stream(self, resp: Any) -> ProviderResponse:
+        # Primary model attempt 1
+        last_exc: Optional[BaseException] = None
+        prev_model = self.model
+        try:
+            resp, _ = _invoke_once(self.model)
+            self.last_model_used = self.model
+            return resp
+        except Exception as exc:
+            if not _is_retryable(exc):
+                raise
+            last_exc = exc
+
+        # Retry primary model once ONLY for non-timeout retryable failures (stream error / 5xx / 429)
+        if not isinstance(last_exc, ProviderTimeoutError) and not getattr(
+            last_exc, "_skip_same_model_retry", False
+        ):
+            if stop_check is not None:
+                stop_check()
+            logger.warning(
+                "Transient cloud error (%s) on %s; retrying...",
+                _short_failure_reason(last_exc),
+                self.model,
+            )
+            time.sleep(DEFAULT_RETRY_BACKOFF_SECONDS)
+            if stop_check is not None:
+                stop_check()
+            try:
+                resp, _ = _invoke_once(self.model)
+                self.last_model_used = self.model
+                return resp
+            except Exception as exc:
+                if not _is_retryable(exc):
+                    raise
+                last_exc = exc
+
+        # Sequential single attempts across configured fallback models
+        for fb_model in self.fallback_models:
+            if stop_check is not None:
+                stop_check()
+            logger.warning(
+                "cloud model %s failed (%s); trying %s",
+                prev_model,
+                _short_failure_reason(last_exc),
+                fb_model,
+            )
+            prev_model = fb_model
+            try:
+                resp, _ = _invoke_once(fb_model)
+                self.last_model_used = fb_model
+                return resp
+            except Exception as exc:
+                if not _is_retryable(exc):
+                    raise
+                last_exc = exc
+
+        assert last_exc is not None
+        raise last_exc
+
+    def _read_sse_stream(
+        self,
+        resp: Any,
+        model_name: Optional[str] = None,
+        emitted_flag: Optional[list[bool]] = None,
+    ) -> ProviderResponse:
         """Read Server-Sent Events ('data: ...' lines ending with '[DONE]')."""
+        target_model = model_name or self.model
         pieces: list[str] = []
         finish_reason = "stop"
         usage: Optional[dict[str, int]] = None
@@ -281,9 +430,11 @@ class OpenAICompatibleProvider(AIProvider):
             if not isinstance(chunk, dict):
                 continue
             if chunk.get("error"):
-                raise ProviderUnavailableError(
+                err = _RetryableStreamError(
                     f"Cloud provider stream error: {self._sanitize(str(chunk['error']))}"
                 )
+                setattr(err, "_emitted_any", bool(emitted_flag[0]) if emitted_flag else bool(pieces))
+                raise err
 
             if isinstance(chunk.get("usage"), dict):
                 u = chunk["usage"]
@@ -306,19 +457,22 @@ class OpenAICompatibleProvider(AIProvider):
                 if self.on_token is not None:
                     try:
                         self.on_token(piece)
+                        if emitted_flag is not None:
+                            emitted_flag[0] = True
                     except Exception as exc:
                         if getattr(exc, "stops_stream", False):
                             raise
 
         return ProviderResponse(
             content="".join(pieces).strip(),
-            model=self.model,
+            model=target_model,
             finish_reason=finish_reason or "stop",
             usage=usage,
         )
 
-    def _parse_response(self, raw_json: dict[str, Any]) -> ProviderResponse:
+    def _parse_response(self, raw_json: dict[str, Any], model_name: Optional[str] = None) -> ProviderResponse:
         """Parse non-streaming OpenAI chat completion JSON."""
+        target_model = model_name or self.model
         if not isinstance(raw_json, dict):
             raise ProviderUnavailableError("Cloud provider returned non-dictionary response.")
         if raw_json.get("error"):
@@ -348,7 +502,7 @@ class OpenAICompatibleProvider(AIProvider):
 
         return ProviderResponse(
             content=content.strip(),
-            model=self.model,
+            model=target_model,
             finish_reason=finish_reason,
             usage=usage,
         )

@@ -79,6 +79,11 @@ class _StopCheckProvider:
     def generate_response(self, *args: Any, **kwargs: Any) -> Any:
         if self._event.is_set():
             raise self._error()
+        if getattr(self._inner, "supports_stop_check", False):
+            def _stop_check() -> None:
+                if self._event.is_set():
+                    raise self._error()
+            kwargs = {**kwargs, "stop_check": _stop_check}
         return self._inner.generate_response(*args, **kwargs)
 
     def __getattr__(self, name: str) -> Any:
@@ -537,6 +542,7 @@ class KrisWebApp:
             "brains": brains,
             "cloud_label": cloud.config.name if cloud is not None else "",
             "cloud_model": cloud.config.model if cloud is not None else "",
+            "cloud_fallback_models": list(getattr(cloud.config, "fallback_models", ()) or ()) if cloud is not None else [],
             "voice_in": self.speech is not None,
             "voice_out": self.tts is not None,
             "history_turns": live_history_turns_from_env(),

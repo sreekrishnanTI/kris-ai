@@ -237,14 +237,17 @@ class LiveService:
         brains = ["local"]
         cloud_label = ""
         cloud_model = ""
+        cloud_fallbacks: list[str] = []
         if self.cloud_available:
             brains.append("cloud")
             cloud_label = self.cloud_service.config.name
             cloud_model = self.cloud_service.config.model
+            cloud_fallbacks = list(getattr(self.cloud_service.config, "fallback_models", ()) or ())
         return {
             "brains": brains,
             "cloud_label": cloud_label,
             "cloud_model": cloud_model,
+            "cloud_fallback_models": cloud_fallbacks,
             "voice_in": bool(voice_in),
             "voice_out": bool(voice_out),
             "history_turns": self.history_turns,
@@ -264,6 +267,7 @@ class LiveService:
                     "needs_consent": True,
                     "label": self.cloud_service.config.name,
                     "model": self.cloud_service.config.model,
+                    "fallback_models": list(getattr(self.cloud_service.config, "fallback_models", ()) or ()),
                 }
             model_name = self.cloud_service.config.model
         else:
@@ -398,11 +402,16 @@ class LiveService:
                 active_provider.on_token = None
 
         reply_text = (resp.content or "").strip()
+        used_model = (
+            (getattr(resp, "model", None) or "").strip() or self.cloud_service.config.model
+            if is_cloud
+            else getattr(resp, "model", "")
+        )
         if not resp.is_success or not reply_text:
             err_msg = f"AI model returned an empty or failed response ({resp.finish_reason})."
             if is_cloud:
                 self.cloud_service.log.record(
-                    model=self.cloud_service.config.model,
+                    model=used_model,
                     label=self.cloud_service.config.name,
                     purpose="live",
                     chars=chars_sent,
@@ -425,7 +434,7 @@ class LiveService:
 
         if is_cloud:
             self.cloud_service.log.record(
-                model=self.cloud_service.config.model,
+                model=used_model,
                 label=self.cloud_service.config.name,
                 purpose="live",
                 chars=chars_sent,

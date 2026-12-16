@@ -59,6 +59,7 @@ class _FakeCloudState:
         self.stream_first_sent = threading.Event()
         self.stream_continue = threading.Event()
         self.stream_continue.set()
+        self.model_rules: dict[str, Any] = {}
         self._calls = 0
 
     def reset(self) -> None:
@@ -68,6 +69,7 @@ class _FakeCloudState:
         self.chunk_delay = 0.0
         self.stream_first_sent.clear()
         self.stream_continue.set()
+        self.model_rules.clear()
         self._calls = 0
 
 
@@ -90,8 +92,19 @@ def _start_fake_cloud_server() -> tuple[ThreadingHTTPServer, str, _FakeCloudStat
             })
 
             mode = state.mode
+            model_name = body.get("model", "")
+            if model_name in state.model_rules:
+                rule = state.model_rules[model_name]
+                mode = rule(state._calls) if callable(rule) else rule
             if mode == "401":
                 self._err(401, '{"error": "unauthorized"}')
+                return
+            if mode == "401_blocked":
+                self._err(
+                    401,
+                    '{"error": {"message": "No active credentials for provider: gemini.", '
+                    '"type": "authentication_error", "code": "provider_not_configured"}}',
+                )
                 return
             if mode == "403":
                 self._err(403, '{"error": "forbidden"}')
@@ -117,6 +130,32 @@ def _start_fake_cloud_server() -> tuple[ThreadingHTTPServer, str, _FakeCloudStat
                 time.sleep(1.5)
                 try:
                     self._err(504, '{"error": "late"}')
+                except OSError:
+                    pass
+                return
+
+            if mode == "sse_error_before_text":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                try:
+                    self.wfile.write(b": keep-alive\n\n")
+                    err_chunk = {"error": {"type": "server_error", "code": "upstream_error", "message": "high demand"}}
+                    self.wfile.write(f"data: {json.dumps(err_chunk)}\n\n".encode("utf-8"))
+                    self.wfile.flush()
+                except OSError:
+                    pass
+                return
+            if mode == "sse_error_after_text":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                try:
+                    first = {"choices": [{"delta": {"content": "Partial "}, "finish_reason": None}]}
+                    err_chunk = {"error": {"type": "server_error", "code": "upstream_error", "message": "dropped"}}
+                    self.wfile.write(f"data: {json.dumps(first)}\n\n".encode("utf-8"))
+                    self.wfile.write(f"data: {json.dumps(err_chunk)}\n\n".encode("utf-8"))
+                    self.wfile.flush()
                 except OSError:
                     pass
                 return
@@ -669,6 +708,268 @@ class TestCLIAndWebCloudIntegration(unittest.TestCase):
         finally:
             http_server.shutdown()
             http_server.server_close()
+
+
+class TestCloudFallbackModels(unittest.TestCase):
+    server: ThreadingHTTPServer
+    base_url: str
+    state: _FakeCloudState
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.server, cls.base_url, cls.state = _start_fake_cloud_server()
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def setUp(self) -> None:
+        self.state.reset()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.pstore = PersonalStore(":memory:")
+        self.settings = Settings(ai_provider="mock", ai_model="mock-v1", memory_backend="in_memory")
+        self.secret_key = "fb-secret-key-123"
+        self.provider = OpenAICompatibleProvider(
+            model="gemini/gemini-2.5-pro",
+            base_url=self.base_url,
+            api_key=self.secret_key,
+            settings=self.settings,
+            timeout=1.0,
+            fallback_models=["gemini/gemini-3.1-flash-lite", "gemini/gemini-3-flash-preview"],
+        )
+
+    def tearDown(self) -> None:
+        self.pstore.close()
+        self.tmp.cleanup()
+
+    def test_fallback_validation_dedup_cap_copy_and_env(self) -> None:
+        import copy
+
+        with self.assertRaises(InvalidRequestError):
+            OpenAICompatibleProvider(
+                model="gemini/main",
+                base_url=self.base_url,
+                fallback_models=["gemini/ok", "auto"],
+            )
+        with self.assertRaises(InvalidRequestError):
+            OpenAICompatibleProvider(
+                model="gemini/main",
+                base_url=self.base_url,
+                fallback_models=[""],
+            )
+
+        p = OpenAICompatibleProvider(
+            model="m-main",
+            base_url=self.base_url,
+            fallback_models=["m-main", "fb-1", "fb-2", "fb-1", "fb-3", "fb-4"],
+        )
+        self.assertEqual(p.fallback_models, ("fb-1", "fb-2", "fb-3"))
+
+        cloned = copy.copy(p)
+        self.assertEqual(cloned.fallback_models, ("fb-1", "fb-2", "fb-3"))
+        self.assertTrue(getattr(cloned, "supports_stop_check", False))
+
+        with patch.dict(
+            os.environ,
+            {
+                "KRIS_CLOUD_ENABLED": "true",
+                "KRIS_CLOUD_BASE_URL": self.base_url,
+                "KRIS_CLOUD_MODEL": "gemini/main",
+                "KRIS_CLOUD_FALLBACK_MODELS": "fb-a, fb-b, fb-a, fb-c, fb-d",
+            },
+            clear=False,
+        ):
+            cfg = CloudConfig.from_env()
+            self.assertEqual(cfg.fallback_models, ("fb-a", "fb-b", "fb-c"))
+            svc, reason = create_cloud_service(settings=self.settings, data_dir=self.tmp.name)
+            self.assertEqual(reason, "enabled")
+            self.assertIsNotNone(svc)
+            self.assertEqual(svc.provider.fallback_models, ("fb-a", "fb-b", "fb-c"))
+
+        with patch.dict(
+            os.environ,
+            {
+                "KRIS_CLOUD_ENABLED": "true",
+                "KRIS_CLOUD_BASE_URL": self.base_url,
+                "KRIS_CLOUD_MODEL": "gemini/main",
+                "KRIS_CLOUD_FALLBACK_MODELS": "fb-a, auto",
+            },
+            clear=False,
+        ):
+            svc_bad, bad_reason = create_cloud_service(settings=self.settings, data_dir=self.tmp.name)
+            self.assertIsNone(svc_bad)
+            self.assertIn("auto", bad_reason)
+
+    def test_sse_error_before_text_retries_then_uses_fallback_and_logs_warning(self) -> None:
+        self.state.model_rules["gemini/gemini-2.5-pro"] = "sse_error_before_text"
+        self.state.model_rules["gemini/gemini-3.1-flash-lite"] = "sse"
+        seen: list[str] = []
+        self.provider.on_token = seen.append
+
+        with patch("time.sleep") as mock_sleep, self.assertLogs("kris.provider.openai_compat", level="WARNING") as logs:
+            resp = self.provider.generate_response(
+                [Message(role=MessageRole.USER, content="SENSITIVE_USER_QUESTION_999")]
+            )
+
+        self.assertEqual(resp.content, "Hello from cloud.")
+        self.assertEqual(resp.model, "gemini/gemini-3.1-flash-lite")
+        self.assertEqual(self.provider.last_model_used, "gemini/gemini-3.1-flash-lite")
+        self.assertEqual(seen, ["Hello ", "from ", "cloud."])
+        # Primary tried twice, then first fallback answered
+        self.assertEqual(
+            [r["body"]["model"] for r in self.state.requests],
+            ["gemini/gemini-2.5-pro", "gemini/gemini-2.5-pro", "gemini/gemini-3.1-flash-lite"],
+        )
+        mock_sleep.assert_called_once()
+        joined_logs = "\n".join(logs.output)
+        self.assertIn("cloud model gemini/gemini-2.5-pro failed", joined_logs)
+        self.assertIn("trying gemini/gemini-3.1-flash-lite", joined_logs)
+        self.assertNotIn("SENSITIVE_USER_QUESTION_999", joined_logs)
+        self.assertNotIn(self.secret_key, joined_logs)
+
+    def test_timeout_skips_main_retry_and_goes_straight_to_fallback(self) -> None:
+        self.state.model_rules["gemini/gemini-2.5-pro"] = "timeout"
+        self.state.model_rules["gemini/gemini-3.1-flash-lite"] = "ok"
+
+        resp = self.provider.generate_response([Message(role=MessageRole.USER, content="Hi")])
+
+        self.assertEqual(resp.content, "Non-stream cloud answer.")
+        self.assertEqual(resp.model, "gemini/gemini-3.1-flash-lite")
+        self.assertEqual(
+            [r["body"]["model"] for r in self.state.requests],
+            ["gemini/gemini-2.5-pro", "gemini/gemini-3.1-flash-lite"],
+        )
+
+    def test_stream_error_after_text_and_401_and_400_never_fallback(self) -> None:
+        self.state.model_rules["gemini/gemini-2.5-pro"] = "sse_error_after_text"
+        seen: list[str] = []
+        self.provider.on_token = seen.append
+        with patch("time.sleep"):
+            with self.assertRaises(ProviderUnavailableError):
+                self.provider.generate_response([Message(role=MessageRole.USER, content="Hi")])
+        self.assertEqual(seen, ["Partial "])
+        self.assertEqual(len(self.state.requests), 1)
+
+        self.state.reset()
+        self.provider.on_token = None
+        self.state.model_rules["gemini/gemini-2.5-pro"] = "401"
+        with self.assertRaises(ProviderAuthenticationError):
+            self.provider.generate_response([Message(role=MessageRole.USER, content="Hi")])
+        self.assertEqual(len(self.state.requests), 1)
+
+        self.state.reset()
+        self.state.model_rules["gemini/gemini-2.5-pro"] = "leak_key"
+        with self.assertRaises(InvalidRequestError):
+            self.provider.generate_response([Message(role=MessageRole.USER, content="Hi")])
+        self.assertEqual(len(self.state.requests), 1)
+
+    def test_router_blocked_model_401_goes_straight_to_fallback(self) -> None:
+        # OmniRoute model lockout / circuit breaker: 401 provider_not_configured, key is fine.
+        self.state.model_rules["gemini/gemini-2.5-pro"] = "401_blocked"
+        with patch("time.sleep") as sleeper:
+            resp = self.provider.generate_response([Message(role=MessageRole.USER, content="Hi")])
+        self.assertEqual(resp.model, "gemini/gemini-3.1-flash-lite")
+        self.assertEqual(len(self.state.requests), 2)  # no same-model retry
+        sleeper.assert_not_called()
+
+        # A plain 401 (wrong key) still never falls back.
+        self.state.reset()
+        self.state.model_rules["gemini/gemini-2.5-pro"] = "401"
+        with self.assertRaises(ProviderAuthenticationError):
+            self.provider.generate_response([Message(role=MessageRole.USER, content="Hi")])
+        self.assertEqual(len(self.state.requests), 1)
+
+    def test_stop_during_fallback_stops_immediately(self) -> None:
+        from app.web.server import _StopCheckProvider, _StopRequested
+
+        self.state.model_rules["gemini/gemini-2.5-pro"] = "sse_error_before_text"
+        stop_event = threading.Event()
+
+        def trigger_stop(_secs: float) -> None:
+            stop_event.set()
+
+        wrapper = _StopCheckProvider(self.provider, stop_event, _StopRequested)
+        with patch("time.sleep", side_effect=trigger_stop):
+            with self.assertRaises(_StopRequested):
+                wrapper.generate_response([Message(role=MessageRole.USER, content="Hi")])
+        # Stop triggered right after attempt 1 failed -> stopped before retry or fallback
+        self.assertEqual(len(self.state.requests), 1)
+
+    def test_consent_card_cli_status_deep_and_live_record_actual_model(self) -> None:
+        from app.core.agent import Agent
+        from app.live import LiveService, LiveStore
+
+        cfg = CloudConfig(
+            enabled=True,
+            base_url=self.base_url,
+            api_key=self.secret_key,
+            model="gemini/gemini-2.5-pro",
+            name="OmniRoute",
+            timeout=2.0,
+            history_messages=2,
+            fallback_models=("gemini/gemini-3.1-flash-lite", "gemini/gemini-3-flash-preview"),
+        )
+        log = CloudLog(f"{self.tmp.name}/cloud_sends.jsonl")
+        cloud_svc = CloudService(config=cfg, provider=self.provider, log=log, personal_store=self.pstore)
+
+        mock_agent = MagicMock(spec=Agent)
+        mock_agent.memory = ShortTermMemory()
+        mock_agent.persistent_memory = SQLitePersistentMemory(":memory:")
+        mock_agent.personal_store = self.pstore
+        mock_agent.cloud = cloud_svc
+        mock_agent.cloud_reason = "enabled"
+
+        # 1. Consent card lists main AND fallback models
+        web_app = KrisWebApp(agent=mock_agent, store=self.pstore)
+        deep_preview = web_app.chat("/deep Compare Raft and Paxos")
+        self.assertEqual(deep_preview["cloud_confirm"]["model"], "gemini/gemini-2.5-pro")
+        self.assertEqual(
+            deep_preview["cloud_confirm"]["fallback_models"],
+            ["gemini/gemini-3.1-flash-lite", "gemini/gemini-3-flash-preview"],
+        )
+        self.assertIn("gemini/gemini-3.1-flash-lite", deep_preview["reply"])
+
+        # 2. Primary fails with SSE error before text -> fallback answers; answer label + log use actual model
+        self.state.model_rules["gemini/gemini-2.5-pro"] = "sse_error_before_text"
+        self.state.model_rules["gemini/gemini-3.1-flash-lite"] = "sse"
+        with patch("time.sleep"):
+            conf = web_app.cloud_confirm(deep_preview["cloud_confirm"]["id"])
+        self.assertTrue(conf["ok"])
+        self.assertEqual(conf["model"], "OmniRoute · gemini/gemini-3.1-flash-lite")
+        self.assertTrue(mock_agent.memory.get_messages()[-1].content.startswith("[cloud: OmniRoute · gemini/gemini-3.1-flash-lite]"))
+
+        # 3. CLI /cloud status lists main and fallback models
+        outputs: list[str] = []
+        cli = CLI(agent=mock_agent, output_fn=outputs.append, use_color=False, personal_store=self.pstore)
+        cli.handle_command("/cloud")
+        status_text = "\n".join(outputs)
+        self.assertIn("gemini/gemini-2.5-pro", status_text)
+        self.assertIn("gemini/gemini-3.1-flash-lite, gemini/gemini-3-flash-preview", status_text)
+
+        # 4. Live mode cloud consent + log record actual model from Resp
+        self.state.reset()
+        self.state.model_rules["gemini/gemini-2.5-pro"] = "sse_error_before_text"
+        self.state.model_rules["gemini/gemini-3.1-flash-lite"] = "sse"
+        live_store = LiveStore(":memory:")
+        live_svc = LiveService(live_store, self.provider, cloud_service=cloud_svc, personal_store=self.pstore)
+        consent = live_svc.start("cloud", consent=False)
+        self.assertTrue(consent["needs_consent"])
+        self.assertEqual(consent["fallback_models"], ["gemini/gemini-3.1-flash-lite", "gemini/gemini-3-flash-preview"])
+        live_sess = live_svc.start("cloud", consent=True)
+        with patch("time.sleep"):
+            reply, _ = live_svc.turn(live_sess["session_id"], "Say hi", source="voice")
+        self.assertEqual(reply, "Hello from cloud.")
+
+        entries = log.recent(10)
+        self.assertEqual(len(entries), 2)
+        self.assertEqual(entries[0]["purpose"], "deep")
+        self.assertEqual(entries[0]["model"], "gemini/gemini-3.1-flash-lite")
+        self.assertEqual(entries[1]["purpose"], "live")
+        self.assertEqual(entries[1]["model"], "gemini/gemini-3.1-flash-lite")
+
+        live_store.close()
+        mock_agent.persistent_memory.close()
 
 
 if __name__ == "__main__":
