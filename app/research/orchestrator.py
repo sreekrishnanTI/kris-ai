@@ -18,18 +18,21 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import datetime as dt
 import json
 import os
 import re
 import time
 from dataclasses import dataclass
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, Sequence
 from urllib.parse import urlsplit
 
 from app.core.logging import get_logger
+from app.profile import default_profile, load_profile, profile_instruction
 from app.providers.base import AIProvider, Message, MessageRole, ProviderError
 from app.research.citations import apply_citation_check, find_citations
 from app.research.store import Source, SourceLedger
+from app.visuals import VISUAL_SYSTEM_INSTRUCTION, validate_visuals
 
 logger = get_logger("research.orchestrator")
 
@@ -39,11 +42,25 @@ SOURCE_TOOLS = {
     "papers": "search_papers",
     "pubmed": "search_pubmed",
     "web": "search_web",
+    "news": "search_news",
 }
-SOURCE_LABELS = {"wikipedia": "Wikipedia", "papers": "research papers", "pubmed": "PubMed", "web": "the web"}
+SOURCE_LABELS = {
+    "wikipedia": "Wikipedia",
+    "papers": "research papers",
+    "pubmed": "PubMed",
+    "web": "the web",
+    "news": "recent news",
+}
 # Higher = preferred when choosing what to read (Step 6 will refine this into a reliability score)
-TYPE_WEIGHT = {"paper": 3.0, "medical paper": 3.0, "encyclopedia": 2.5, "preprint": 2.0, "web": 1.0,
-               "web page": 1.0}
+TYPE_WEIGHT = {
+    "paper": 3.0,
+    "medical paper": 3.0,
+    "encyclopedia": 2.5,
+    "preprint": 2.0,
+    "news": 2.0,
+    "web": 1.0,
+    "web page": 1.0,
+}
 
 MAX_SUB_QUESTIONS = 4
 MAX_QUERY_CHARS = 200
@@ -187,18 +204,32 @@ def confidence_label(sources: list[Source], cited: list[int]) -> str:
 
 class ResearchOrchestrator:
     def __init__(self, registry: Any, scope: Any, ledger: SourceLedger, provider: AIProvider,
-                 limits: Optional[ResearchLimits] = None, clock: Callable[[], float] = time.monotonic) -> None:
+                 limits: Optional[ResearchLimits] = None, clock: Callable[[], float] = time.monotonic,
+                 personal_store: Optional[Any] = None) -> None:
         self.registry = registry
         self.scope = scope
         self.ledger = ledger
         self.provider = provider
         self.limits = limits or ResearchLimits()
         self.clock = clock
+        self.personal_store = personal_store
         self._answer_request = ""
+        self._answer_system = ANSWER_PROMPT
 
     # ---- helpers -------------------------------------------------------------------------------------------
     def available_sources(self) -> list[str]:
         return [name for name, tool in SOURCE_TOOLS.items() if self.registry.has(tool)]
+
+    def _answer_system_prompt(self, extra_instruction: str = "") -> str:
+        profile = load_profile(self.personal_store) if self.personal_store is not None else default_profile()
+        parts = [
+            ANSWER_PROMPT,
+            profile_instruction(profile, include_interests=True, include_scenarios=True, spoken=False),
+            VISUAL_SYSTEM_INSTRUCTION,
+        ]
+        if extra_instruction:
+            parts.append(extra_instruction)
+        return "\n\n".join(parts)
 
     def _ask(self, system: str, user: str) -> str:
         messages = [Message(role=MessageRole.SYSTEM, content=system), Message(role=MessageRole.USER, content=user)]
@@ -209,16 +240,22 @@ class ResearchOrchestrator:
         return response.content if isinstance(response.content, str) else ""
 
     # ---- 1. plan -----------------------------------------------------------------------------------------
-    def plan(self, question: str) -> list[tuple[str, str]]:
+    def plan(self, question: str, *, forced_sources: Optional[Sequence[str]] = None) -> list[tuple[str, str]]:
         """(query, source) pairs, at most max_searches. Never fails: falls back to the question itself."""
-        sources = self.available_sources()
+        available = self.available_sources()
+        sources = [s for s in forced_sources if s in available] if forced_sources is not None else available
         if not sources:
             return []
+        hints: list[str] = []
+        if "news" in sources:
+            hints.append(", 'news' for recent news")
+        if "web" in sources:
+            hints.append(", 'web' for news and current events")
         pairs: list[tuple[str, str]] = []
         try:
             reply = self._ask(
                 PLAN_PROMPT.format(max_q=MAX_SUB_QUESTIONS, sources=", ".join(sources),
-                                   web_hint=", 'web' for news and current events" if "web" in sources else ""),
+                                   web_hint="".join(hints)),
                 f"Question: {question}",
             )
             data = parse_json_object(reply) or {}
@@ -238,7 +275,10 @@ class ResearchOrchestrator:
             logger.warning("Research plan failed: %s", type(exc).__name__)
         if not pairs:
             short = " ".join(question.split())[:MAX_QUERY_CHARS]
-            pairs = [(short, name) for name in ("wikipedia", "papers") if name in sources] or [(short, sources[0])]
+            if forced_sources is not None:
+                pairs = [(short, s) for s in sources[:2]]
+            else:
+                pairs = [(short, name) for name in ("wikipedia", "papers") if name in sources] or [(short, sources[0])]
         return pairs[: self.limits.max_searches]
 
     # ---- 2+3. search and select -----------------------------------------------------------------------------
@@ -338,12 +378,19 @@ class ResearchOrchestrator:
                 logger.error("Could not save research note: %s", exc)
 
     # ---- 6+7. answer and check -----------------------------------------------------------------------------
-    def write_answer(self, question: str, picks: list[Candidate], gaps: list[str]) -> str:
+    def write_answer(
+        self,
+        question: str,
+        picks: list[Candidate],
+        gaps: list[str],
+        *,
+        answer_system: Optional[str] = None,
+    ) -> str:
         blocks = []
         for cand in sorted(picks, key=lambda c: c.source.number):
             if not cand.notes:
                 continue
-            meta = ", ".join(x for x in (cand.source.source_type, cand.source.published[:4]) if x)
+            meta = ", ".join(x for x in (cand.source.source_type, cand.source.published[:25]) if x)
             lines = "\n".join(f"- {fact}" for fact in cand.notes)
             blocks.append(f"[{cand.source.number}] {cand.source.title} ({meta})\n{lines}")
         notes = "\n\n".join(blocks)
@@ -351,9 +398,17 @@ class ResearchOrchestrator:
         if gaps:
             user += "\n\nProblems while searching: " + "; ".join(gaps)[:500]
         self._answer_request = user  # the citation retry needs the same notes
-        return self._ask(ANSWER_PROMPT, user).strip()
+        self._answer_system = answer_system or self._answer_system_prompt()
+        return self._ask(self._answer_system, user).strip()
 
-    def run(self, question: str, progress: Optional[Callable[[str], None]] = None) -> str:
+    def run(
+        self,
+        question: str,
+        progress: Optional[Callable[[str], None]] = None,
+        *,
+        forced_sources: Optional[Sequence[str]] = None,
+        extra_answer_instruction: str = "",
+    ) -> str:
         say = progress or (lambda line: None)
         question = " ".join(str(question or "").split())
         deadline = self.clock() + self.limits.max_seconds
@@ -361,7 +416,7 @@ class ResearchOrchestrator:
         status = "failed"
         try:
             say("Planning searches...")
-            pairs = self.plan(question)
+            pairs = self.plan(question, forced_sources=forced_sources)
             if not pairs:
                 return "Research Mode has no search tools available. Check KRIS_RESEARCH_ENABLED in .env."
             gaps = self.search(pairs, say, deadline)
@@ -377,8 +432,9 @@ class ResearchOrchestrator:
                 gaps.append("the time limit was reached, so some sources were only skimmed")
             say("Writing the answer...")
             sources = self.ledger.sources
+            answer_system = self._answer_system_prompt(extra_answer_instruction)
             try:
-                draft = self.write_answer(question, picks, gaps)
+                draft = self.write_answer(question, picks, gaps, answer_system=answer_system)
             except ProviderError as exc:
                 return f"I found {len(sources)} sources but the AI model could not write the answer " \
                        f"({type(exc).__name__}). See them with /sources."
@@ -389,6 +445,7 @@ class ResearchOrchestrator:
             label = confidence_label(sources, [n for n in find_citations(final.split("\nSources:\n")[0])])
             head, sep, tail = final.rpartition("\n\nSources:\n")
             final = f"{head}\n\n{label}{sep}{tail}" if sep else f"{final}\n\n{label}"
+            final = validate_visuals(final)
             status = "done"
             return final
         except ResearchStopped:
@@ -397,8 +454,31 @@ class ResearchOrchestrator:
         finally:
             self.ledger.finish(status)
 
+    def run_now(
+        self,
+        topic: str,
+        progress: Optional[Callable[[str], None]] = None,
+        *,
+        today: Optional[dt.date] = None,
+    ) -> str:
+        """Run /now <topic>: recent news only (+ web if configured) with recency/date/forecast rules."""
+        date_obj = today or dt.date.today()
+        date_str = date_obj.strftime("%d %B %Y")
+        recency = (
+            f"Today is {date_str}; say 'as of {date_str}'; give the date of each event; "
+            "label any forecast or expectation as a prediction with its source."
+        )
+        available = self.available_sources()
+        forced: tuple[str, ...] = ("news", "web") if "web" in available else ("news",)
+        return self.run(
+            topic,
+            progress=progress,
+            forced_sources=forced,
+            extra_answer_instruction=recency,
+        )
+
     def _retry(self, draft: str, instruction: str) -> str:
-        messages = [Message(role=MessageRole.SYSTEM, content=ANSWER_PROMPT),
+        messages = [Message(role=MessageRole.SYSTEM, content=self._answer_system),
                     Message(role=MessageRole.USER, content=self._answer_request),
                     Message(role=MessageRole.ASSISTANT, content=draft),
                     Message(role=MessageRole.SYSTEM, content=instruction)]

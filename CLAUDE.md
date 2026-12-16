@@ -76,6 +76,12 @@ tested phases. Each phase/step ends with a report in `docs/` and waits for his e
   - Token- & remote-login-guarded endpoints in `app/web/server.py` (`/api/live/config`, `/api/live/start`, `/api/live/turn/stream` NDJSON + `/api/stop` barge-in, `/api/live/end`, `/api/live/sessions*`).
   - Wired into `app/main.py` (`agent.live`), `app/core/agent.py` (`close()`), `app/interfaces/cli.py` (`/live_history`), and `.env.example`.
   - Full suite on Windows venv: 895 tests OK, 1 skipped (live Gemini).
+- **Phase 12 Step 1 done (2026-12-16): Smarter answers backend** — `docs/PHASE_12_STEP_1_REPORT.md`.
+  - Answer profile (`app/profile.py` in `PersonalStore` meta `"answer_profile"`): `language` (`en`|`ml`|`both`), `level`, `length`, up to 8 `interests`, `scenarios`; wired into `agent.py` `build_context`, `research/orchestrator.py`, `cloud/context.py` (`language`/`level`/`length` only), and `live/service.py` (1-3 spoken sentences preserved, no interests); `GET`/`POST /api/profile` + CLI `/profile`.
+  - Visual diagram blocks (`app/visuals.py`): validates up to 2 ```kris-visual``` JSON blocks (`steps`, `compare`, `timeline`, `bars`, `mindmap`), strips markup/unknown fields, rejects non-finite values, and converts invalid/excess blocks to plain text on chat, research, `/deep`, and `/now` (not live).
+  - `/now <topic>` via new `search_news` (`LEVEL_0`, `returns_untrusted_content=True`, Google News RSS + publisher split) and `ResearchOrchestrator.run_now` (news/+web only, date & forecast rules, citations).
+  - `/practice <topic>` (`app/practice.py`): 3 local-chat-model scenario questions returning structured `"practice": [...]` in web chat and questions + `"Answers:"` in CLI.
+  - Full suite on Windows venv: 917 tests OK, 1 skipped (live Gemini).
 
 ## Longer roadmap (agreed in chat, not started)
 Research Mode steps 3–7 → Claude API as optional "cloud brain" (`/deep`, ask before sending, never train on its
@@ -83,3 +89,4 @@ outputs — Anthropic terms forbid that) → wake word / always-listening voice 
 (30B–70B model, songs, images) → self-improvement (daily learning into the library, model upgrade checks, code
 upgrades only with approval) → calendar, email, smart home.
 - **Power menu (2026-12-12, Claude):** ⏻ in the web header: New chat (clears the model context, hides older turns in the chat window and after restarts via personal-store meta `new_chat_at`; saved turns stay), Restart Kris (`/api/power` restart: closes ports, then starts a new detached process, or exits 75 under systemd), Turn off Kris (only from the PC itself, never remotely). Tests: `tests/test_power_menu.py`; 907 tests OK.
+- **Phase 12 Step 1 reviewed (2026-12-16):** page draws kris-visual blocks, practice cards and Answer settings (⏻ menu); Stop-wrapper copy fix; 921 tests OK. Not yet live-checked with a real model.

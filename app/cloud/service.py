@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from typing import Any, Callable, Optional, Sequence
+from typing import Any, Callable, Mapping, Optional, Sequence
 
 from app.cloud.context import CloudPreview, MAX_CLOUD_HISTORY_MESSAGES, build_cloud_messages
 from app.cloud.log import CloudLog, default_cloud_log_path
@@ -12,6 +12,7 @@ from app.cloud.pending import PendingCloudRequests
 from app.core.config import Settings
 from app.core.logging import get_logger
 from app.memory.base import scrub_secrets
+from app.profile import load_profile
 from app.providers.base import (
     MAX_GENERATED_MESSAGE_LENGTH,
     InvalidRequestError,
@@ -24,6 +25,7 @@ from app.providers.openai_compat_provider import (
     validate_cloud_base_url,
     validate_cloud_model,
 )
+from app.visuals import validate_visuals
 
 logger = get_logger("cloud")
 
@@ -172,24 +174,31 @@ class CloudService:
         provider: OpenAICompatibleProvider,
         pending: Optional[PendingCloudRequests] = None,
         log: Optional[CloudLog] = None,
+        personal_store: Optional[Any] = None,
     ) -> None:
         self.config = config
         self.provider = provider
         self.pending = pending or PendingCloudRequests()
         self.log = log or CloudLog()
+        self.personal_store = personal_store
 
     def prepare_deep(
         self,
         question: str,
         recent_messages: Sequence[Message],
+        profile: Optional[Mapping[str, Any]] = None,
     ) -> tuple[str, list[Message], CloudPreview]:
         """Build sanitized cloud context + preview and register a pending confirmation ID."""
+        active_profile = profile if profile is not None else (
+            load_profile(self.personal_store) if self.personal_store is not None else None
+        )
         messages, preview = build_cloud_messages(
             question,
             recent_messages,
             self.config.history_messages,
             model=self.config.model,
             label=self.config.name,
+            profile=active_profile,
         )
         req_id = self.pending.create(question, messages, preview)
         return req_id, messages, preview
@@ -272,6 +281,7 @@ class CloudService:
             )
             return False, err_msg, preview, req.question
 
+        validated_content = validate_visuals(resp.content.strip())
         self.log.record(
             model=self.config.model,
             label=self.config.name,
@@ -281,12 +291,13 @@ class CloudService:
             ok=True,
             custom_secrets=custom_secrets,
         )
-        return True, resp.content.strip(), preview, req.question
+        return True, validated_content, preview, req.question
 
 
 def create_cloud_service(
     settings: Optional[Settings] = None,
     data_dir: Optional[Any] = None,
+    personal_store: Optional[Any] = None,
 ) -> tuple[Optional[CloudService], str]:
     """Build CloudService only when enabled and valid; otherwise return (None, reason)."""
     raw_enabled = os.getenv("KRIS_CLOUD_ENABLED", "false").strip().lower() in {"true", "1", "yes"}
@@ -303,7 +314,7 @@ def create_cloud_service(
             timeout=config.timeout,
         )
         log = CloudLog(default_cloud_log_path(data_dir))
-        service = CloudService(config=config, provider=provider, log=log)
+        service = CloudService(config=config, provider=provider, log=log, personal_store=personal_store)
         return service, "enabled"
     except Exception as exc:
         api_key = (os.getenv("KRIS_CLOUD_API_KEY") or "").strip()

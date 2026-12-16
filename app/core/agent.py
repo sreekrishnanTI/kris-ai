@@ -594,59 +594,66 @@ class Agent:
         """
         messages: list[Message] = []
 
-        # 1. Retrieve persistent memory if configured
-        if self.persistent_memory is not None:
+        # 1. Retrieve persistent memory / answer profile if configured
+        if self.persistent_memory is not None or self.personal_store is not None:
+            from app.profile import load_profile, profile_instruction
+            from app.visuals import VISUAL_SYSTEM_INSTRUCTION
+
             now = datetime.datetime.now()
+            profile = load_profile(self.personal_store)
             memory_snippets: list[str] = [
                 FOUNDATIONAL_SYSTEM_INSTRUCTION,
+                profile_instruction(profile, include_interests=True, include_scenarios=True, spoken=False),
+                VISUAL_SYSTEM_INSTRUCTION,
                 f"Current local date and time: {now.strftime('%A %d %B %Y, %H:%M')}.",
             ]
             link_note = self._web_link_note(user_input)
             if link_note:
                 memory_snippets.append(link_note)
-            try:
-                # Retrieve active user preferences
-                prefs = self.persistent_memory.find_records(
-                    category="user_preference",
-                    limit=20,
-                )
-                if prefs:
-                    pref_lines = [
-                        f"- {p.key}: {p.content}" for p in prefs if p.key and p.content
-                    ]
-                    if pref_lines:
-                        memory_snippets.append("USER PREFERENCES:\n" + "\n".join(pref_lines))
+            if self.persistent_memory is not None:
+                try:
+                    # Retrieve active user preferences
+                    prefs = self.persistent_memory.find_records(
+                        category="user_preference",
+                        limit=20,
+                    )
+                    if prefs:
+                        pref_lines = [
+                            f"- {p.key}: {p.content}" for p in prefs if p.key and p.content
+                        ]
+                        if pref_lines:
+                            memory_snippets.append("USER PREFERENCES:\n" + "\n".join(pref_lines))
 
-                # Query-relevant memory recall (keywords >= 3 chars)
-                if user_input:
-                    tokens = [
-                        t.strip()
-                        for t in re.findall(r"\b[A-Za-z0-9_-]{3,}\b", user_input)
-                    ]
-                    seen_record_ids: set[str] = set()
-                    relevant_records = []
-                    for token in tokens[:4]:
-                        records = self.persistent_memory.find_records(
-                            query=token, limit=3
-                        )
-                        for rec in records:
-                            if rec.id not in seen_record_ids and rec.category != "user_preference":
-                                seen_record_ids.add(rec.id)
-                                relevant_records.append(rec)
+                    # Query-relevant memory recall (keywords >= 3 chars)
+                    if user_input:
+                        tokens = [
+                            t.strip()
+                            for t in re.findall(r"\b[A-Za-z0-9_-]{3,}\b", user_input)
+                        ]
+                        seen_record_ids: set[str] = set()
+                        relevant_records = []
+                        for token in tokens[:4]:
+                            records = self.persistent_memory.find_records(
+                                query=token, limit=3
+                            )
+                            for rec in records:
+                                if rec.id not in seen_record_ids and rec.category != "user_preference":
+                                    seen_record_ids.add(rec.id)
+                                    relevant_records.append(rec)
 
-                    if relevant_records:
-                        rec_lines: list[str] = []
-                        for r in relevant_records[:5]:
-                            content_snippet = r.content[:150]
-                            if r.category == "conversation":
-                                # Distinguish unverified past conversational dialogue from system facts
-                                rec_lines.append(f"- [unverified_past_conversation] {content_snippet}")
-                            else:
-                                rec_lines.append(f"- [{r.category}] {content_snippet}")
-                        memory_snippets.append("RELEVANT MEMORIES (unverified historical context):\n" + "\n".join(rec_lines))
-            except Exception:
-                # Memory retrieval failure must never crash the turn
-                pass
+                        if relevant_records:
+                            rec_lines: list[str] = []
+                            for r in relevant_records[:5]:
+                                content_snippet = r.content[:150]
+                                if r.category == "conversation":
+                                    # Distinguish unverified past conversational dialogue from system facts
+                                    rec_lines.append(f"- [unverified_past_conversation] {content_snippet}")
+                                else:
+                                    rec_lines.append(f"- [{r.category}] {content_snippet}")
+                            memory_snippets.append("RELEVANT MEMORIES (unverified historical context):\n" + "\n".join(rec_lines))
+                except Exception:
+                    # Memory retrieval failure must never crash the turn
+                    pass
 
             context_block = "\n\n".join(memory_snippets)
             system_msg = Message(
@@ -771,6 +778,82 @@ class Agent:
             except Exception:
                 pass
         return AgentResponse(success=True, content=answer)
+
+    def run_now(self, topic: str, progress: Optional[Any] = None) -> AgentResponse:
+        """/now <topic>: recent news research pipeline with recency, date, and forecast rules."""
+        orchestrator = getattr(self, "research_orchestrator", None)
+        if orchestrator is None:
+            return AgentResponse(success=False, error=(
+                "Research Mode is off. Add KRIS_RESEARCH_ENABLED=true to the .env file and restart Kris."))
+        error = self._validate_user_input(topic)
+        if error:
+            return AgentResponse(success=False, error=error)
+        topic = topic.strip()
+        self.current_input = topic
+        try:
+            answer = orchestrator.run_now(topic, progress)
+        except ProviderError as exc:
+            from app.memory.base import scrub_secrets
+            return AgentResponse(success=False, error=f"AI Provider error: {scrub_secrets(str(exc))[:300]}")
+        snapshot = tuple(self.memory.get_messages())
+        try:
+            self.memory.add_message(Message(role=MessageRole.USER, content=f"/now {topic}"))
+            self.memory.add_message(Message(role=MessageRole.ASSISTANT, content=answer))
+        except Exception:
+            if hasattr(self.memory, "restore"):
+                self.memory.restore(snapshot)
+        if self.persistent_memory:
+            try:
+                self.persistent_memory.store_record(
+                    category="conversation",
+                    content=f"User: /now {topic}\nAssistant: {answer}",
+                    metadata={"role": "assistant"},
+                )
+            except Exception:
+                pass
+        return AgentResponse(success=True, content=answer)
+
+    def run_practice(self, topic: str) -> dict[str, Any]:
+        """/practice <topic>: generate 3 real-world scenario questions via the local chat model."""
+        from app.practice import generate_practice
+        from app.profile import load_profile
+
+        error = self._validate_user_input(topic)
+        if error:
+            return {"ok": False, "error": error}
+        cleaned = topic.strip()
+        profile = load_profile(self.personal_store)
+        try:
+            res = generate_practice(self.provider, cleaned, profile=profile)
+        except ProviderError as exc:
+            from app.memory.base import scrub_secrets
+            return {"ok": False, "error": f"AI Provider error: {scrub_secrets(str(exc))[:300]}"}
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+
+        plain_text = res["text"]
+        snapshot = tuple(self.memory.get_messages())
+        try:
+            self.memory.add_message(Message(role=MessageRole.USER, content=f"/practice {cleaned}"))
+            self.memory.add_message(Message(role=MessageRole.ASSISTANT, content=plain_text))
+        except Exception:
+            if hasattr(self.memory, "restore"):
+                self.memory.restore(snapshot)
+        if self.persistent_memory:
+            try:
+                self.persistent_memory.store_record(
+                    category="conversation",
+                    content=f"User: /practice {cleaned}\nAssistant: {plain_text}",
+                    metadata={"role": "assistant"},
+                )
+            except Exception:
+                pass
+        return {
+            "ok": True,
+            "questions": res["questions"],
+            "text": plain_text,
+            "model": res["model"],
+        }
 
     def _is_read_only_tool(self, name: Any) -> bool:
         from app.tools.base import AutonomyLevel
@@ -959,6 +1042,8 @@ class Agent:
 
                     # Research answers must cite their sources; Kris adds the exact source list
                     final_content = self._apply_citations(provider_response.content, current_context)
+                    from app.visuals import validate_visuals
+                    final_content = validate_visuals(final_content)
 
                     # Normal assistant message: store in memory and complete turn
                     assistant_message = Message(

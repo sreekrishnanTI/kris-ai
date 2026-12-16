@@ -188,6 +188,70 @@
                              border-radius: 2px; background: var(--critical); vertical-align: 0; }
   .msg.stopped { align-self: flex-start; font-size: 12.5px; color: var(--text-3); padding: 2px 4px; }
 
+  /* Visual answers (kris-visual blocks): drawn from checked JSON with DOM nodes only */
+  .msg:has(.vis), .msg:has(.practice) { width: min(760px, 88%); }
+  .vis { margin: 10px 0; padding: 14px; border-radius: 12px; background: rgba(255,255,255,.025); border: 1px solid var(--line); white-space: normal; }
+  .vis > b { display: block; font-size: 13px; margin-bottom: 10px; color: var(--text); }
+  .vis-steps { display: grid; gap: 0; }
+  .vis-step { display: grid; grid-template-columns: 30px minmax(0,1fr); gap: 10px; position: relative; padding-bottom: 12px; }
+  .vis-step:not(:last-child)::before { content: ""; position: absolute; left: 14px; top: 28px; bottom: 0; width: 2px; background: var(--line-2); }
+  .vis-step .n { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 700;
+                 color: #121212; background: linear-gradient(135deg, #fff, #a3a3a3); }
+  .vis-step strong { display: block; font-size: 14px; }
+  .vis-step span { font-size: 13px; color: var(--text-2); }
+  .vis table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .vis th { text-align: left; color: var(--text-2); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .06em;
+            border-bottom: 1px solid var(--line-2); padding: 6px 8px; }
+  .vis td { padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  .vis tr td:first-child { color: var(--text); font-weight: 600; }
+  .vis .tablewrap { overflow-x: auto; }
+  .vis-tl { position: relative; padding-left: 18px; display: grid; gap: 12px; }
+  .vis-tl::before { content: ""; position: absolute; left: 5px; top: 4px; bottom: 4px; width: 2px; background: var(--line-2); }
+  .vis-ev { position: relative; }
+  .vis-ev::before { content: ""; position: absolute; left: -17px; top: 5px; width: 10px; height: 10px; border-radius: 50%; background: var(--info); }
+  .vis-ev small { color: var(--info); font-weight: 600; font-size: 12px; }
+  .vis-ev strong { display: block; font-size: 14px; }
+  .vis-ev span { font-size: 13px; color: var(--text-2); }
+  .vis-bars { display: grid; gap: 8px; }
+  .vis-bar { display: grid; grid-template-columns: minmax(70px, 30%) minmax(0,1fr) auto; gap: 10px; align-items: center; font-size: 13px; }
+  .vis-bar .track { height: 10px; border-radius: 99px; background: rgba(255,255,255,.06); overflow: hidden; }
+  .vis-bar .fill { height: 100%; border-radius: inherit; background: linear-gradient(90deg, #60a5fa, #93c5fd); }
+  .vis-bar .fill.neg { background: linear-gradient(90deg, #ef4444, #f87171); }
+  .vis-bar em { font-style: normal; color: var(--text-2); font-variant-numeric: tabular-nums; }
+  .vis-mind { display: grid; gap: 10px; }
+  .vis-center { justify-self: center; padding: 8px 18px; border-radius: 999px; font-weight: 700; color: #121212; background: linear-gradient(135deg, #fff, #bdbdbd); }
+  .vis-branches { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
+  .vis-branch { border: 1px solid var(--line-2); border-top: 2px solid var(--info); border-radius: 10px; padding: 8px 10px; }
+  .vis-branch strong { display: block; font-size: 13px; margin-bottom: 4px; }
+  .vis-branch span { display: inline-block; font-size: 12px; color: var(--text-2); background: rgba(255,255,255,.05); border-radius: 6px; padding: 1px 6px; margin: 2px 4px 0 0; }
+  .rich pre { margin: 8px 0; padding: 10px; border-radius: 10px; background: #111; border: 1px solid var(--line); overflow-x: auto;
+              font: 12.5px/1.5 ui-monospace, Consolas, monospace; color: var(--text-2); white-space: pre; }
+
+  /* Practice cards: answer stays hidden until asked for */
+  .practice { display: grid; gap: 10px; margin-top: 6px; }
+  .pq { border: 1px solid var(--line-2); border-radius: 12px; padding: 12px 14px; background: rgba(255,255,255,.02); }
+  .pq small { color: var(--text-3); font-size: 11px; text-transform: uppercase; letter-spacing: .1em; }
+  .pq p { margin: 4px 0 8px; color: var(--text-2); font-size: 13.5px; white-space: pre-wrap; }
+  .pq strong { display: block; margin-bottom: 8px; }
+  .pq .ans { display: none; margin-top: 8px; padding: 8px 10px; border-left: 3px solid var(--positive); background: var(--positive-bg);
+             border-radius: 0 8px 8px 0; font-size: 13.5px; white-space: pre-wrap; }
+  .pq.open .ans { display: block; }
+
+  /* Answer settings panel */
+  .settings { position: fixed; inset: 0; z-index: 35; display: grid; place-items: center; padding: 16px; background: rgba(10,10,10,.7); }
+  .settings[hidden] { display: none; }
+  .settings form { width: min(460px, 100%); display: grid; gap: 12px; padding: 20px; border-radius: 16px; background: #1c1c1c; border: 1px solid var(--line-2); }
+  .settings h2 { margin: 0; font-size: 16px; }
+  .settings label { display: grid; gap: 4px; font-size: 12px; color: var(--text-2); text-transform: uppercase; letter-spacing: .08em; }
+  .settings select, .settings input[type=text] { font: inherit; font-size: 14px; text-transform: none; letter-spacing: 0; color: var(--text);
+                    background: var(--bg-2); border: 1px solid var(--line-2); border-radius: 10px; padding: 8px 10px; }
+  .settings .row { display: flex; gap: 8px; align-items: center; font-size: 14px; color: var(--text); text-transform: none; letter-spacing: 0; }
+  .settings .hintline { font-size: 12px; color: var(--text-3); text-transform: none; letter-spacing: 0; }
+  .settings .acts { display: flex; gap: 8px; justify-content: flex-end; }
+  .settings .acts button { border-radius: 10px; padding: 8px 16px; cursor: pointer; font-weight: 600; }
+  .settings .save { border: 0; color: #121212; background: linear-gradient(135deg, #fff, #a3a3a3); }
+  .settings .cancel { border: 1px solid var(--line-2); background: transparent; color: var(--text); }
+
   /* Power menu: red only for "Turn off" (it ends Kris) */
   details.power { position: relative; flex: none; }
   details.power summary { list-style: none; cursor: pointer; width: 30px; height: 30px; display: grid; place-items: center;
@@ -343,6 +407,7 @@
     <summary title="New chat, restart, turn off" aria-label="Kris menu">⏻</summary>
     <div class="power-list">
       <button type="button" id="pwNew">New chat<small>Kris forgets this conversation; saved history stays</small></button>
+      <button type="button" id="pwSettings">Answer settings<small>Language, level, length, your interests</small></button>
       <button type="button" id="pwRestart">Restart Kris<small>Reloads settings and updates</small></button>
       <button type="button" id="pwOff" class="danger">Turn off Kris<small>Start again with Start Kris.bat</small></button>
     </div>
@@ -428,6 +493,41 @@
     <ul id="liveSessions"></ul>
   </details>
 </section>
+<div class="settings" id="settings" hidden>
+  <form id="settingsForm">
+    <h2>Answer settings</h2>
+    <label>Language
+      <select id="setLang">
+        <option value="en">English</option>
+        <option value="ml">Malayalam (English for technical terms)</option>
+        <option value="both">Both: Malayalam and English</option>
+      </select>
+    </label>
+    <label>Your level
+      <select id="setLevel">
+        <option value="beginner">Beginner: explain simply</option>
+        <option value="intermediate">Intermediate</option>
+        <option value="expert">Expert: skip the basics</option>
+      </select>
+    </label>
+    <label>Answer length
+      <select id="setLength">
+        <option value="short">Short</option>
+        <option value="normal">Normal</option>
+        <option value="detailed">Detailed</option>
+      </select>
+    </label>
+    <label>Your interests
+      <input type="text" id="setInterests" maxlength="400" placeholder="video editing, graphic design, AI engineering">
+      <span class="hintline">Comma-separated, up to 8. Used for examples on this PC; never sent to the cloud.</span>
+    </label>
+    <label class="row"><input type="checkbox" id="setScenarios"> Add real-world examples to answers</label>
+    <div class="acts">
+      <button type="button" class="cancel" id="setCancel">Cancel</button>
+      <button type="submit" class="save">Save</button>
+    </div>
+  </form>
+</div>
 <div id="toast" role="alert"></div>
 <script>
 "use strict";
@@ -518,9 +618,20 @@ function confidenceNode(level, why) {
 function renderRich(parent, text, isCommand) {
   const box = el("div", "rich");
   const lines = String(text || "").replace(/\r/g, "").split("\n");
-  let list = null, sources = null, lastSource = null;
+  let list = null, sources = null, lastSource = null, fence = null;
   for (const raw of lines) {
     const line = raw.replace(/\s+$/, "");
+    if (fence) {  // inside a ``` block: a kris-visual diagram, or code shown as plain monospace text
+      if (line.trim() === "```") {
+        const body = fence.lines.join("\n");
+        if (fence.lang === "kris-visual") renderVisualBlock(box, body);
+        else box.appendChild(el("pre", null, body));
+        fence = null;
+      } else fence.lines.push(raw);
+      continue;
+    }
+    const open = line.trim().match(/^```\s*([\w-]*)$/);
+    if (open) { fence = { lang: open[1].toLowerCase(), lines: [] }; list = null; sources = null; continue; }
     if (/^sources:$/i.test(line.trim())) { sources = el("div", "sources"); box.appendChild(sources); list = null; continue; }
     if (sources) {
       const s = line.match(/^\s*\[(\d{1,3})\]\s+(.*)$/);
@@ -563,7 +674,124 @@ function renderRich(parent, text, isCommand) {
     inline(p, line);
     box.appendChild(p);
   }
+  if (fence) box.appendChild(el("pre", null, fence.lines.join("\n")));  // unclosed block: show as text
   parent.appendChild(box);
+}
+
+/* ---- Visual answers: steps, compare, timeline, bars, mindmap. Text only via textContent. ---- */
+const str = (v, n) => (typeof v === "string" ? v : typeof v === "number" ? String(v) : "").slice(0, n || 240);
+const arr = (v, n) => (Array.isArray(v) ? v.slice(0, n) : []);
+
+function renderVisualBlock(parent, body) {
+  let v;
+  try { v = JSON.parse(body); } catch (e) { parent.appendChild(el("pre", null, body)); return; }
+  const draw = { steps: visSteps, compare: visCompare, timeline: visTimeline, bars: visBars, mindmap: visMind }[v && v.type];
+  if (!draw) { parent.appendChild(el("pre", null, body)); return; }
+  const box = el("div", "vis");
+  if (v.title) box.appendChild(el("b", null, str(v.title, 120)));
+  draw(box, v);
+  parent.appendChild(box);
+}
+
+function visSteps(box, v) {
+  const list = el("div", "vis-steps");
+  arr(v.items, 10).forEach((it, i) => {
+    const row = el("div", "vis-step"), txt = el("div");
+    txt.append(el("strong", null, str(it && it.title, 80)), el("span", null, str(it && it.text)));
+    row.append(el("span", "n", String(i + 1)), txt);
+    list.appendChild(row);
+  });
+  box.appendChild(list);
+}
+
+function visCompare(box, v) {
+  const wrap = el("div", "tablewrap"), table = el("table"), head = el("tr");
+  arr(v.columns, 5).forEach((c) => head.appendChild(el("th", null, str(c, 80))));
+  table.appendChild(head);
+  arr(v.rows, 12).forEach((r) => {
+    const tr = el("tr");
+    arr(r, 5).forEach((c) => tr.appendChild(el("td", null, str(c, 80))));
+    table.appendChild(tr);
+  });
+  wrap.appendChild(table);
+  box.appendChild(wrap);
+}
+
+function visTimeline(box, v) {
+  const line = el("div", "vis-tl");
+  arr(v.events, 12).forEach((ev) => {
+    const e = el("div", "vis-ev");
+    e.append(el("small", null, str(ev && ev.when, 60)), el("strong", null, str(ev && ev.title, 120)));
+    if (ev && ev.text) e.appendChild(el("span", null, str(ev.text)));
+    line.appendChild(e);
+  });
+  box.appendChild(line);
+}
+
+function visBars(box, v) {
+  const bars = arr(v.bars, 12).filter((b) => b && Number.isFinite(Number(b.value)));
+  const max = Math.max(...bars.map((b) => Math.abs(Number(b.value))), 0) || 1;
+  const unit = str(v.unit, 30);
+  const list = el("div", "vis-bars");
+  bars.forEach((b) => {
+    const value = Number(b.value), row = el("div", "vis-bar"), track = el("div", "track");
+    const fill = el("div", "fill" + (value < 0 ? " neg" : ""));  // red only for negative numbers
+    fill.style.width = Math.max(2, Math.round((Math.abs(value) / max) * 100)) + "%";
+    track.appendChild(fill);
+    row.append(el("span", null, str(b.label, 80)), track,
+               el("em", null, value.toLocaleString(undefined, { maximumFractionDigits: 2 }) + (unit ? " " + unit : "")));
+    list.appendChild(row);
+  });
+  box.appendChild(list);
+}
+
+function visMind(box, v) {
+  const mind = el("div", "vis-mind"), branches = el("div", "vis-branches");
+  mind.appendChild(el("div", "vis-center", str(v.center, 80)));
+  arr(v.branches, 8).forEach((b) => {
+    const card = el("div", "vis-branch");
+    card.appendChild(el("strong", null, str(b && b.label, 80)));
+    arr(b && b.children, 6).forEach((c) => card.appendChild(el("span", null, str(c, 80))));
+    branches.appendChild(card);
+  });
+  mind.appendChild(branches);
+  box.appendChild(mind);
+}
+
+/* ---- Practice cards (/practice): answers stay hidden until clicked ---- */
+function renderPractice(items, who) {
+  const empty = log.querySelector(".empty");
+  if (empty) empty.remove();
+  const div = el("div", "msg assistant");
+  div.appendChild(el("span", "who", who || "Kris · practice"));
+  const box = el("div", "practice");
+  arr(items, 5).forEach((q, i) => {
+    const card = el("div", "pq");
+    card.append(el("small", null, "Scenario " + (i + 1)), el("p", null, str(q.scenario, 800)), el("strong", null, str(q.question, 400)));
+    const ans = el("div", "ans", str(q.answer, 1500));
+    const btn = el("button", "btn", "Show answer");
+    btn.type = "button";
+    btn.onclick = () => { card.classList.toggle("open"); btn.textContent = card.classList.contains("open") ? "Hide answer" : "Show answer"; };
+    card.append(btn, ans);
+    box.appendChild(card);
+  });
+  div.appendChild(box);
+  log.appendChild(div);
+  log.scrollTop = log.scrollHeight;
+}
+
+/* ---- Answer settings (profile) ---- */
+async function openSettings() {
+  try {
+    const r = await api("/api/profile");
+    const p = r.profile || {};
+    $("setLang").value = p.language || "en";
+    $("setLevel").value = p.level || "intermediate";
+    $("setLength").value = p.length || "normal";
+    $("setInterests").value = (p.interests || []).join(", ");
+    $("setScenarios").checked = p.scenarios !== false;
+    $("settings").hidden = false;
+  } catch (e) { addMessage("error", "Could not load settings: " + e.message); }
 }
 
 function addMessage(kind, text, who) {
@@ -697,7 +925,7 @@ function showEmpty() {
   const box = el("div", "empty");
   box.append(el("h2", null, "Hi, I'm Kris."), el("p", null, "Your news, your day and deep research, all on this PC."));
   const chips = el("div", "chips");
-  ["/digest", "/today", "/research how do solid-state batteries work", "/help"].forEach((t) => {
+  ["/digest", "/now AI news", "/practice video editing", "/research how do solid-state batteries work", "/help"].forEach((t) => {
     const c = el("button", "chip", t);
     c.type = "button";
     c.onclick = () => { input.value = t; send(); };
@@ -849,6 +1077,7 @@ async function send(spoken) {
     const r = await chatStream(sent ? { message: text, attachment: sent.stored } : { message: text }, thinking);
     if (r.ok && r.digest) renderDigest(r.digest);
     else if (r.ok && r.cloud_confirm) renderCloudConfirm(r.cloud_confirm);
+    else if (r.ok && Array.isArray(r.practice) && r.practice.length) renderPractice(r.practice);
     else if (r.ok) {
       addMessage(r.model === "command" ? "assistant command" : "assistant", r.reply, shortModel(r.model));
       if (spoken === true) speak(r.reply);
@@ -1523,6 +1752,18 @@ $("pwOff").onclick = async () => {
   powerScreen("Kris is off", "To start it again, double-click Start Kris.bat.");
 };
 document.addEventListener("click", (e) => { if (!$("powerMenu").contains(e.target)) $("powerMenu").open = false; });
+$("pwSettings").onclick = () => { $("powerMenu").open = false; openSettings(); };
+$("setCancel").onclick = () => { $("settings").hidden = true; };
+$("settingsForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const interests = $("setInterests").value.split(",").map((s) => s.trim()).filter(Boolean).slice(0, 8);
+  try {
+    await api("/api/profile", { language: $("setLang").value, level: $("setLevel").value, length: $("setLength").value,
+                                interests, scenarios: $("setScenarios").checked });
+    $("settings").hidden = true;
+    addMessage("assistant command", "Answer settings saved.", "Kris · settings");
+  } catch (err) { addMessage("error", "Could not save: " + err.message); }
+});
 
 function toastNote(text) { addMessage("error", text); }
 

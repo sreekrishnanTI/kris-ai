@@ -205,6 +205,41 @@ class PubMedSource(SearchSource):
         return hits
 
 
+class NewsSource(SearchSource):
+    """Recent news via Google News RSS search (through SafeFetcher and digest FeedFetcher)."""
+
+    name = "news"
+
+    def _search(self, query: str, limit: int, **_: Any) -> list[SearchHit]:
+        from app.digest.feeds import FeedFetcher, FeedParserError
+
+        params = urllib.parse.urlencode(
+            {"q": f"{query} when:7d", "hl": "en-IN", "gl": "IN", "ceid": "IN:en"}
+        )
+        url = f"https://news.google.com/rss/search?{params}"
+        feed_fetcher = FeedFetcher(self.fetcher)
+        try:
+            items = feed_fetcher.fetch_feed(url, section="news", max_items=limit)
+        except FeedParserError as exc:
+            raise FetchError(str(exc)) from None
+
+        hits: list[SearchHit] = []
+        for item in items:
+            if not item.url or not item.title:
+                continue
+            hits.append(
+                SearchHit(
+                    title=item.title,
+                    url=item.url,
+                    snippet=item.summary,
+                    source_type="news",
+                    published=item.published,
+                    extra=item.source_name,
+                )
+            )
+        return hits
+
+
 class BraveSource(SearchSource):
     name = "brave"
 

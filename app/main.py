@@ -250,6 +250,7 @@ def create_agent(settings: Optional[Settings] = None) -> Agent:
             ledger=research_ledger,
             provider=research_provider(provider, os.getenv("KRIS_RESEARCH_MODEL", "").strip()),
             limits=ResearchLimits.from_env(),
+            personal_store=personal_store,
         )
     # Daily Digest: morning and on-demand curated digest (market, tech, AI, education, custom topics)
     from app.digest import DigestConfig, DigestOrchestrator, DigestStore
@@ -272,6 +273,7 @@ def create_agent(settings: Optional[Settings] = None) -> Agent:
     agent.cloud, agent.cloud_reason = create_cloud_service(
         settings=settings,
         data_dir=data_dir if explicit_data_dir else None,
+        personal_store=personal_store,
     )
 
     # Live Mode: real-time spoken conversations stored separately in <KRIS_DATA_DIR>/kris_live.db
@@ -288,6 +290,7 @@ def create_agent(settings: Optional[Settings] = None) -> Agent:
         local_provider=provider,
         cloud_service=agent.cloud,
         save_history=live_save,
+        personal_store=personal_store,
     )
 
     # Uploads only make sense when the document tools that read them exist

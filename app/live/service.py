@@ -13,6 +13,7 @@ from typing import Any, Callable, Optional
 from app.core.logging import get_logger
 from app.live.store import LiveSession, LiveStore, LiveTurn, VALID_SOURCES
 from app.memory.base import scrub_secrets
+from app.profile import load_profile, profile_instruction
 from app.providers.base import AIProvider, Message, MessageRole, ProviderError
 from app.research.orchestrator import research_provider
 
@@ -216,12 +217,14 @@ class LiveService:
         *,
         history_turns: Optional[int] = None,
         save_history: Optional[bool] = None,
+        personal_store: Optional[Any] = None,
     ) -> None:
         self.save_history = live_save_history_from_env() if save_history is None else bool(save_history)
         self.store: Any = store if self.save_history else _MemorySessionStore()
         self._disk_store = store
         self.local_provider = _prepare_live_provider(research_provider(local_provider))
         self.cloud_service = cloud_service
+        self.personal_store = personal_store
         self.history_turns = live_history_turns_from_env() if history_turns is None else max(
             0, min(MAX_LIVE_HISTORY_TURNS, int(history_turns))
         )
@@ -275,7 +278,18 @@ class LiveService:
 
     def build_messages(self, session: LiveSession, user_text: str) -> list[Message]:
         """Construct isolated spoken-style messages using only this live session's last N turns."""
-        msgs: list[Message] = [Message(role=MessageRole.SYSTEM, content=LIVE_SYSTEM_PROMPT)]
+        system_prompt = LIVE_SYSTEM_PROMPT
+        if self.personal_store is not None:
+            prof = load_profile(self.personal_store)
+            # Live mode keeps 1-3 spoken sentences rule and never includes personal interests or visuals.
+            prof_note = profile_instruction(
+                prof,
+                include_interests=False,
+                include_scenarios=False,
+                spoken=True,
+            )
+            system_prompt = f"{LIVE_SYSTEM_PROMPT}\n\n{prof_note}"
+        msgs: list[Message] = [Message(role=MessageRole.SYSTEM, content=system_prompt)]
         if self.history_turns > 0 and session.turns:
             recent = session.turns[-(2 * self.history_turns):]
             for turn in recent:

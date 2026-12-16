@@ -82,7 +82,15 @@ class _StopCheckProvider:
         return self._inner.generate_response(*args, **kwargs)
 
     def __getattr__(self, name: str) -> Any:
-        return getattr(self._inner, name)
+        if name.startswith("__") or name in {"_inner", "_event", "_error"}:
+            raise AttributeError(name)  # never forward special or own names (copy/pickle probe these)
+        return getattr(object.__getattribute__(self, "_inner"), name)
+
+    def __copy__(self) -> "_StopCheckProvider":
+        """A copy wraps a copy of the provider, so changes to the copy never touch the real provider."""
+        import copy
+
+        return _StopCheckProvider(copy.copy(self._inner), self._event, self._error)
 
     def __setattr__(self, name: str, value: Any) -> None:
         setattr(self._inner, name, value)
@@ -299,6 +307,10 @@ class KrisWebApp:
             return result
         if text.split(maxsplit=1)[0].lower() == "/research":
             return self._research(text[len("/research"):].strip(), on_token)
+        if text.split(maxsplit=1)[0].lower() == "/now":
+            return self._now(text[len("/now"):].strip(), on_token)
+        if text.split(maxsplit=1)[0].lower() == "/practice":
+            return self._practice(text[len("/practice"):].strip())
         if text.split(maxsplit=1)[0].lower() == "/deep":
             return self._deep(text[len("/deep"):].strip())
         if text.startswith("/") or text.lower() == "help":
@@ -376,6 +388,69 @@ class KrisWebApp:
             return {"ok": True, "reply": response.content, "model": getattr(model, "model", "") or "research"}
         return {"ok": False, "error": response.error or "Unknown error."}
 
+    def _now(self, topic: str, on_token: Optional[Callable[[str], None]]) -> dict[str, Any]:
+        """/now <topic>: recent news research pipeline with streamed progress."""
+        if not topic:
+            return {"ok": True, "reply": "Usage: /now <topic>", "model": "command"}
+        from app.research.orchestrator import ResearchStopped
+
+        with self._agent_lock, self._stoppable() as stop:
+            def progress(line: str) -> None:
+                if stop.event.is_set():
+                    raise ResearchStopped()
+                if on_token is not None:
+                    on_token(f"{line}\n")
+
+            orchestrator = getattr(self.agent, "research_orchestrator", None)
+            model = getattr(orchestrator, "provider", None)
+            if orchestrator is not None:
+                orchestrator.provider = _StopCheckProvider(model, stop.event, ResearchStopped)
+            try:
+                response = self.agent.run_now(topic, progress=progress)
+            except ResearchStopped:
+                return STOPPED_RESULT
+            finally:
+                if orchestrator is not None:
+                    orchestrator.provider = model
+        if response.success:
+            return {"ok": True, "reply": response.content, "model": getattr(model, "model", "") or "news"}
+        return {"ok": False, "error": response.error or "Unknown error."}
+
+    def _practice(self, topic: str) -> dict[str, Any]:
+        """/practice <topic>: structured real-world scenario questions fitted to the answer profile."""
+        if not topic:
+            return {"ok": True, "reply": "Usage: /practice <topic>", "model": "command"}
+        with self._agent_lock, self._stoppable() as stop:
+            provider = self.agent.provider
+            self.agent.provider = _StopCheckProvider(provider, stop.event, _StopRequested)
+            try:
+                res = self.agent.run_practice(topic)
+            except _StopRequested:
+                return STOPPED_RESULT
+            finally:
+                self.agent.provider = provider
+        if res.get("ok"):
+            return {
+                "ok": True,
+                "reply": res["text"],
+                "practice": res["questions"],
+                "model": res.get("model") or "practice",
+            }
+        return {"ok": False, "error": res.get("error") or "Unknown error."}
+
+    def _profile_store(self) -> Any:
+        return self.store or getattr(self.agent, "personal_store", None)
+
+    def get_profile(self) -> dict[str, Any]:
+        from app.profile import load_profile
+
+        return load_profile(self._profile_store())
+
+    def update_profile(self, data: dict[str, Any]) -> dict[str, Any]:
+        from app.profile import save_profile
+
+        return save_profile(self._profile_store(), data)
+
     def _deep(self, question: str) -> dict[str, Any]:
         """/deep <question>: build sanitized preview and return confirmation card data without sending."""
         from app.cloud import CLOUD_ENABLE_INSTRUCTIONS
@@ -394,7 +469,11 @@ class KrisWebApp:
 
         try:
             with self._agent_lock:
-                req_id, msgs, preview = cloud.prepare_deep(question, self.agent.memory.get_messages())
+                req_id, msgs, preview = cloud.prepare_deep(
+                    question,
+                    self.agent.memory.get_messages(),
+                    profile=self.get_profile(),
+                )
         except InvalidRequestError as exc:
             return {"ok": False, "error": str(exc)}
 
@@ -1116,6 +1195,8 @@ def make_handler(
                     self._json(HTTPStatus.OK, app.briefing())
                 elif url.path == "/api/history":
                     self._json(HTTPStatus.OK, {"messages": app.history()})
+                elif url.path == "/api/profile":
+                    self._json(HTTPStatus.OK, {"ok": True, "profile": app.get_profile()})
                 elif url.path == "/api/notifications":
                     after = parse_qs(url.query).get("after", ["0"])[0]
                     self._json(HTTPStatus.OK, app.notifications_after(int(after) if after.isdigit() else 0))
@@ -1188,6 +1269,13 @@ def make_handler(
                     self._json(HTTPStatus.OK, app.snooze_reminder(int(match.group(1))))
                 elif path == "/api/new_chat":
                     self._json(HTTPStatus.OK, app.new_chat())
+                elif path == "/api/profile":
+                    try:
+                        updated = app.update_profile(data)
+                    except ValueError as exc:
+                        self._json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+                        return
+                    self._json(HTTPStatus.OK, {"ok": True, "profile": updated})
                 elif path == "/api/power":
                     action = data.get("action")
                     if not isinstance(action, str):

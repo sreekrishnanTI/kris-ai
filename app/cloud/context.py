@@ -8,13 +8,15 @@ payloads, persistent memory, preferences, notes, reminders, and to-dos are exclu
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Sequence
+from typing import Any, Mapping, Optional, Sequence
 
+from app.profile import default_profile, profile_instruction
 from app.providers.base import InvalidRequestError, Message, MessageRole
+from app.visuals import VISUAL_SYSTEM_INSTRUCTION
 
 CLOUD_SYSTEM_PROMPT = (
     "You are answering a single deep question for the user. "
-    "Answer directly and clearly in plain text. "
+    "Answer directly and clearly. "
     "Do not invent citations, links, files, or facts you are unsure of."
 )
 
@@ -145,6 +147,7 @@ def build_cloud_messages(
     *,
     model: str = "",
     label: str = "",
+    profile: Optional[Mapping[str, Any]] = None,
 ) -> tuple[list[Message], CloudPreview]:
     """Build sanitized messages and confirmation preview for a cloud /deep request."""
     cleaned_question = (question or "").strip()
@@ -160,8 +163,17 @@ def build_cloud_messages(
     ]
     selected_history = eligible_history[-limit:] if limit > 0 else []
 
+    # Privacy: never send personal interests or scenarios to cloud; only language, level, length.
+    prof_note = profile_instruction(
+        profile if profile is not None else default_profile(),
+        include_interests=False,
+        include_scenarios=False,
+        spoken=False,
+    )
+    system_prompt = "\n\n".join([CLOUD_SYSTEM_PROMPT, prof_note, VISUAL_SYSTEM_INSTRUCTION])
+
     messages: list[Message] = [
-        Message(role=MessageRole.SYSTEM, content=CLOUD_SYSTEM_PROMPT),
+        Message(role=MessageRole.SYSTEM, content=system_prompt),
         *selected_history,
         Message(role=MessageRole.USER, content=cleaned_question),
     ]

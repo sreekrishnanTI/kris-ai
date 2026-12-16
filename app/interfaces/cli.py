@@ -370,7 +370,10 @@ class CLI:
             return True
 
         try:
-            req_id, _msgs, preview = cloud.prepare_deep(arg, self._agent.memory.get_messages())
+            from app.profile import load_profile
+
+            prof = load_profile(self._personal or getattr(self._agent, "personal_store", None))
+            req_id, _msgs, preview = cloud.prepare_deep(arg, self._agent.memory.get_messages(), profile=prof)
         except InvalidRequestError as exc:
             out(f"\n{exc}\n")
             return True
@@ -598,8 +601,13 @@ class CLI:
             "RESEARCH (when KRIS_RESEARCH_ENABLED=true):",
             "  Ask e.g. 'find research papers on ...' - answers cite sources as [1], [2] with links",
             "  /research <question>      - Deep research: plans searches, reads sources, cited answer",
+            "  /now <topic>              - Recent news on a topic (past 7 days, dates & predictions marked)",
             "  /sources [id]             - Sources of the last research answer (or of research #id)",
             "  /research_history         - Recent research questions and their ids",
+            "",
+            "ANSWER PROFILE & PRACTICE:",
+            "  /profile                  - View or update language (en|ml|both), level, length, interests, scenarios",
+            "  /practice <topic>         - 3 real-world scenario questions fitted to your profile",
             "",
             "CLOUD BRAIN (when KRIS_CLOUD_ENABLED=true):",
             "  /deep <question>          - Preview and confirm sending one question to the cloud model",
@@ -759,6 +767,68 @@ class CLI:
                 self._output_fn("\n" + response.content + "\n")
             else:
                 self._output_fn(f"\n{response.error}\n")
+            return True
+
+        elif cmd == "/now":
+            if not arg:
+                self._output_fn("\nUsage: /now <topic>   e.g. /now RBI interest rates\n")
+                return True
+            response = self._agent.run_now(arg, progress=lambda line: self._output_fn(f"  ... {line}"))
+            if response.success:
+                self._output_fn("\n" + response.content + "\n")
+            else:
+                self._output_fn(f"\n{response.error}\n")
+            return True
+
+        elif cmd == "/practice":
+            if not arg:
+                self._output_fn("\nUsage: /practice <topic>   e.g. /practice Python async/await\n")
+                return True
+            res = self._agent.run_practice(arg)
+            if res.get("ok"):
+                self._output_fn("\n" + res["text"] + "\n")
+            else:
+                self._output_fn(f"\n{res.get('error', 'Could not generate practice questions.')}\n")
+            return True
+
+        elif cmd == "/profile":
+            from app.profile import format_profile_display, load_profile, parse_interests_text, save_profile
+
+            store = self._personal or getattr(self._agent, "personal_store", None)
+            if not arg:
+                self._output_fn("\n" + format_profile_display(load_profile(store)) + "\n")
+                return True
+            sub = arg.split(maxsplit=1)
+            field = sub[0].lower()
+            val = sub[1].strip() if len(sub) > 1 else ""
+            try:
+                if field in {"language", "lang"} and val:
+                    updated = save_profile(store, {"language": val})
+                elif field == "level" and val:
+                    updated = save_profile(store, {"level": val})
+                elif field == "length" and val:
+                    updated = save_profile(store, {"length": val})
+                elif field == "interests":
+                    if not val:
+                        self._output_fn("\nUsage: /profile interests video editing, AI engineering   (or: /profile interests clear)\n")
+                        return True
+                    updated = save_profile(store, {"interests": parse_interests_text(val)})
+                elif field == "scenarios" and val:
+                    low = val.lower()
+                    if low in {"on", "true", "yes", "1"}:
+                        flag = True
+                    elif low in {"off", "false", "no", "0"}:
+                        flag = False
+                    else:
+                        raise ValueError("Invalid scenarios setting. Choose 'on' or 'off'.")
+                    updated = save_profile(store, {"scenarios": flag})
+                else:
+                    self._output_fn("\n" + format_profile_display(load_profile(store)) + "\n")
+                    return True
+            except ValueError as exc:
+                self._output_fn(f"\n{exc}\n")
+                return True
+            self._output_fn("\nProfile updated.\n" + format_profile_display(updated) + "\n")
             return True
 
         elif cmd == "/status":
