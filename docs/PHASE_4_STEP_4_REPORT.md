@@ -9,61 +9,61 @@
 
 ## 1. Files Created
 
-1. [`app/development/orchestrator.py`](file:///d:/Kris%20AI/app/development/orchestrator.py)
+1. [`app/development/orchestrator.py`](../app/development/orchestrator.py)
    - Implements `DevelopmentOrchestrator`, `ExecutionMode.MANUAL_STEP`, `ActionConfirmation`, `AuditEvent`, and `StepExecutionResult`.
    - Coordinates multi-step plan execution, DAG dependency enforcement, action-bound human confirmation gating, AST verification, and audit logging.
-2. [`tests/test_development_orchestrator.py`](file:///d:/Kris%20AI/tests/test_development_orchestrator.py)
+2. [`tests/test_development_orchestrator.py`](../tests/test_development_orchestrator.py)
    - 14 comprehensive unit tests verifying step lifecycle transitions, illegal transition rejection, DAG dependency enforcement, action-bound confirmation consumption, retry limits to `BLOCKED`, AST verification failure handling, plan immutability, and diff inspection.
-3. [`tests/test_development_orchestration_security.py`](file:///d:/Kris%20AI/tests/test_development_orchestration_security.py)
+3. [`tests/test_development_orchestration_security.py`](../tests/test_development_orchestration_security.py)
    - 20 rigorous security tests verifying plan authorization rejection (DRAFT, READY_FOR_APPROVAL, REJECTED, CANCELLED), DAG dependency bypass prevention, AI self-approval prohibition, prompt injection neutralization, cross-task containment, path jail enforcement, action bounds, and absence of dangerous APIs.
-4. [`scripts/verify_phase4_step4.py`](file:///d:/Kris%20AI/scripts/verify_phase4_step4.py)
+4. [`scripts/verify_phase4_step4.py`](../scripts/verify_phase4_step4.py)
    - End-to-end manual verification script executing all 6 required verification scenarios defined in Section 27.
-5. [`docs/PHASE_4_STEP_4_REPORT.md`](file:///d:/Kris%20AI/docs/PHASE_4_STEP_4_REPORT.md)
+5. [`docs/PHASE_4_STEP_4_REPORT.md`](PHASE_4_STEP_4_REPORT.md)
    - Comprehensive milestone completion report.
 
 ---
 
 ## 2. Files Modified
 
-1. [`app/planning/models.py`](file:///d:/Kris%20AI/app/planning/models.py)
+1. [`app/planning/models.py`](../app/planning/models.py)
    - Extended `PlanStatus` and added `StepStatus` enum (`PENDING`, `READY`, `AWAITING_CONFIRMATION`, `APPROVED_FOR_EXECUTION`, `IN_PROGRESS`, `RUNNING`, `VERIFYING`, `COMPLETED`, `FAILED`, `BLOCKED`, `CANCELLED`).
    - Added `VALID_STEP_TRANSITIONS` transition table and `validate_step_transition()` validator.
    - Updated `_refresh_plan_status()` to preserve execution states during retries and avoid premature plan failures.
-2. [`app/planning/approval.py`](file:///d:/Kris%20AI/app/planning/approval.py)
+2. [`app/planning/approval.py`](../app/planning/approval.py)
    - Added `ApprovalManager.save_plan(plan: Plan)` to persist runtime step state transitions and metadata updates.
-3. [`app/development/exceptions.py`](file:///d:/Kris%20AI/app/development/exceptions.py)
+3. [`app/development/exceptions.py`](../app/development/exceptions.py)
    - Added orchestration exception hierarchy: `OrchestrationError`, `InvalidStepTransitionError`, `StepDependencyError`, `StepNotExecutableError`, `ConfirmationRequiredError`, `ConfirmationMismatchError`, `PlanImmutableError`, `ActionLimitExceededError`.
-4. [`app/development/context.py`](file:///d:/Kris%20AI/app/development/context.py)
+4. [`app/development/context.py`](../app/development/context.py)
    - Updated `set_active_plan()` and `get_active_workspace()` to permit `APPROVED`, `RUNNING`, and `COMPLETED` plans (for diff inspection).
    - Added `require_action_confirmation` flag, `confirmation_validator` callback hook, and `validate_action_confirmation()`.
-5. [`app/development/tools.py`](file:///d:/Kris%20AI/app/development/tools.py)
+5. [`app/development/tools.py`](../app/development/tools.py)
    - Added `GetWorkspaceDiffTool` (`get_workspace_diff`, Level 0 / OBSERVE) to safely retrieve structured unified diffs.
    - Integrated per-action confirmation check (`validate_action_confirmation`) into `WriteWorkspaceFileTool._run` and `EditWorkspaceFileTool._run`.
-6. [`app/git/manager.py`](file:///d:/Kris%20AI/app/git/manager.py)
+6. [`app/git/manager.py`](../app/git/manager.py)
    - Added `get_worktree_diff(worktree_path, relative_file_path, max_bytes)` computing structured unified diffs, tracked modifications, untracked files, lines added/removed, and summaries with mock worktree fallback.
-7. [`app/core/agent.py`](file:///d:/Kris%20AI/app/core/agent.py)
+7. [`app/core/agent.py`](../app/core/agent.py)
    - Injected `orchestrator` parameter into `Agent.__init__` and exposed `agent.orchestrator`.
-8. [`app/interfaces/cli.py`](file:///d:/Kris%20AI/app/interfaces/cli.py)
+8. [`app/interfaces/cli.py`](../app/interfaces/cli.py)
    - Added interactive `/execute <plan_id> [step_id]` command with interactive confirmation callback `Proceed? [y/N]:`.
    - Added `/diff [plan_id]` and `/step <plan_id>` inspection commands.
-9. [`app/main.py`](file:///d:/Kris%20AI/app/main.py)
+9. [`app/main.py`](../app/main.py)
    - Registered `GetWorkspaceDiffTool`, instantiated `DevelopmentOrchestrator`, and passed to `Agent`.
-10. [`app/development/__init__.py`](file:///d:/Kris%20AI/app/development/__init__.py)
+10. [`app/development/__init__.py`](../app/development/__init__.py)
     - Exported all new orchestrator classes, models, tools, and exceptions.
-11. [`README.md`](file:///d:/Kris%20AI/README.md)
+11. [`README.md`](../README.md)
     - Updated architecture ASCII diagrams, capabilities, CLI documentation, and test count (401 tests).
-12. [`docs/ARCHITECTURE.md`](file:///d:/Kris%20AI/docs/ARCHITECTURE.md)
+12. [`docs/ARCHITECTURE.md`](ARCHITECTURE.md)
     - Added Section 8 detailing orchestration architecture, state machine, DAG dependency resolution, action confirmation, diff inspection, and audit trail.
-13. [`docs/SECURITY.md`](file:///d:/Kris%20AI/docs/SECURITY.md)
+13. [`docs/SECURITY.md`](SECURITY.md)
     - Added Section 8 detailing orchestration security invariants, confirmation bindings, AI self-approval prohibition, DoS loop boundaries, and absence of subprocess.
-14. [`docs/LEARNING_GUIDE.md`](file:///d:/Kris%20AI/docs/LEARNING_GUIDE.md)
+14. [`docs/LEARNING_GUIDE.md`](LEARNING_GUIDE.md)
     - Added Section 10 (`/execute` trace) and Section 11 answering the 8 core engineering interview questions.
 
 ---
 
 ## 3. Orchestrator Architecture
 
-The [`DevelopmentOrchestrator`](file:///d:/Kris%20AI/app/development/orchestrator.py#L90) serves as the central conductor for development workflows. It coordinates six subsystems without executing filesystem or Git operations directly:
+The [`DevelopmentOrchestrator`](../app/development/orchestrator.py#L90) serves as the central conductor for development workflows. It coordinates six subsystems without executing filesystem or Git operations directly:
 
 ```text
                            USER
@@ -122,7 +122,7 @@ The orchestrator operates in `ExecutionMode.MANUAL_STEP` mode: it advances one p
 
 ## 4. Step State Machine
 
-Steps enforce a strict, unidirectional lifecycle state machine in [`app/planning/models.py`](file:///d:/Kris%20AI/app/planning/models.py#L36):
+Steps enforce a strict, unidirectional lifecycle state machine in [`app/planning/models.py`](../app/planning/models.py#L36):
 
 ```text
 PENDING
@@ -164,7 +164,7 @@ Step dependencies represent a Directed Acyclic Graph (DAG) defined in the approv
 
 Phase 4 Step 4 implements a real human confirmation boundary:
 - Mutating tools (`write_workspace_file`, `edit_workspace_file`) require `AutonomyLevel.LEVEL_2` (`CONFIRMATION_REQUIRED`).
-- When a mutating tool is scheduled, the orchestrator issues an [`ActionConfirmation`](file:///d:/Kris%20AI/app/development/orchestrator.py#L60) record bound to:
+- When a mutating tool is scheduled, the orchestrator issues an [`ActionConfirmation`](../app/development/orchestrator.py#L60) record bound to:
   `(plan_id, step_id, tool_name, target_path)`
 - **Security Boundaries**:
   1. **Single-Use**: Once validated and consumed, `confirmation.consumed = True`. It cannot be reused.
@@ -193,7 +193,7 @@ The LLM does not choose `plan_id`, `step_id`, or `workspace_id`. The application
 
 ## 8. Diff Implementation
 
-Worktree modifications are inspected through [`GetWorkspaceDiffTool`](file:///d:/Kris%20AI/app/development/tools.py#L533) and [`GitManager.get_worktree_diff()`](file:///d:/Kris%20AI/app/git/manager.py#L355):
+Worktree modifications are inspected through [`GetWorkspaceDiffTool`](../app/development/tools.py#L533) and [`GitManager.get_worktree_diff()`](../app/git/manager.py#L355):
 - **Read-Only**: Zero commits, zero merges, zero branch updates.
 - **Output-Bounded**: Capped at `max_bytes=100,000` to prevent memory exhaustion.
 - **Structured Output**: Returns `files_changed`, `lines_added`, `lines_removed`, `diff`, and `summary`.
@@ -216,7 +216,7 @@ Following action execution in a step, the orchestrator transitions to `VERIFYING
 
 ## 10. Audit Trail
 
-The orchestrator maintains an append-only in-memory log of [`AuditEvent`](file:///d:/Kris%20AI/app/development/orchestrator.py#L74) records tracking every state change:
+The orchestrator maintains an append-only in-memory log of [`AuditEvent`](../app/development/orchestrator.py#L74) records tracking every state change:
 - Recorded event types: `STEP_TRANSITION_READY`, `CONFIRMATION_REQUESTED`, `CONFIRMATION_GRANTED`, `CONFIRMATION_REJECTED`, `STEP_TRANSITION_IN_PROGRESS`, `TOOL_ACTION_EXECUTED`, `STEP_TRANSITION_VERIFYING`, `STEP_COMPLETED`, `STEP_FAILED`, `STEP_BLOCKED`.
 - Metadata stored: `event_id`, `timestamp`, `event_type`, `plan_id`, `step_id`, `tool_name`, `target_path`, `status`, and `details`.
 - File contents are not stored in the audit trail to prevent credential leakage.
@@ -255,7 +255,7 @@ This is defense-in-depth against AI/tool self-approval and removes the prior str
 
 ## 12. Security Tests
 
-20 security tests implemented in [`tests/test_development_orchestration_security.py`](file:///d:/Kris%20AI/tests/test_development_orchestration_security.py):
+20 security tests implemented in [`tests/test_development_orchestration_security.py`](../tests/test_development_orchestration_security.py):
 
 | Test Name | Verified Security Policy | Result |
 | :--- | :--- | :--- |
@@ -284,7 +284,7 @@ This is defense-in-depth against AI/tool self-approval and removes the prior str
 
 ## 13. Manual Tests
 
-All 6 required manual tests executed via [`scripts/verify_phase4_step4.py`](file:///d:/Kris%20AI/scripts/verify_phase4_step4.py):
+All 6 required manual tests executed via [`scripts/verify_phase4_step4.py`](../scripts/verify_phase4_step4.py):
 
 ```text
 =========================================================================

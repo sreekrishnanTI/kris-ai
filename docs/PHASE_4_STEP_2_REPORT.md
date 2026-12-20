@@ -46,32 +46,32 @@ APPROVED PLAN
 ## 2. Files Created & Modified
 
 ### Files Created:
-1. [`app/git/__init__.py`](file:///d:/Kris%20AI/app/git/__init__.py): Package exports for Git abstraction models, exceptions, and managers.
-2. [`app/git/exceptions.py`](file:///d:/Kris%20AI/app/git/exceptions.py): Domain-specific exception hierarchy (`GitIsolationError`, `RepositoryDirtyError`, `BranchExistsError`, `BranchNameInvalidError`, `WorktreeError`, `MainBranchProtectionError`, `PlanNotApprovedError`).
-3. [`app/git/models.py`](file:///d:/Kris%20AI/app/git/models.py): Domain dataclasses and enums (`IsolationStatus`, `GitRepositoryStatus`, `GitIsolationContext`).
-4. [`app/git/manager.py`](file:///d:/Kris%20AI/app/git/manager.py): Strictly typed Git abstraction wrapping `git.Repo` with input sanitization, collision guards, protected branch guards, and worktree operations.
-5. [`app/git/isolation.py`](file:///d:/Kris%20AI/app/git/isolation.py): `GitIsolationManager` coordinating plan authorization verification, repository dirty checks, branch creation, worktree allocation, transactional rollback, and persistent storage.
-6. [`tests/test_git_manager.py`](file:///d:/Kris%20AI/tests/test_git_manager.py): 10 unit tests for repository detection, dirty checks, branch sanitization, collision rejection, and protected branch defense.
-7. [`tests/test_git_isolation.py`](file:///d:/Kris%20AI/tests/test_git_isolation.py): 12 unit tests for isolation state machine, approved plan prerequisites, dirty repo refusal, transactional rollback, and concurrent task isolation.
-8. [`tests/test_git_security.py`](file:///d:/Kris%20AI/tests/test_git_security.py): 6 security tests verifying defense against branch name injection (`..`, `;`, `--force`, whitespace), protected branch deletion prevention, and AI tool isolation bypass prevention.
-9. [`tests/test_cli_isolation.py`](file:///d:/Kris%20AI/tests/test_cli_isolation.py): 7 integration tests for `/prepare` and `/isolation` CLI commands.
-10. [`docs/PHASE_4_STEP_2_REPORT.md`](file:///d:/Kris%20AI/docs/PHASE_4_STEP_2_REPORT.md): This report.
+1. [`app/git/__init__.py`](../app/git/__init__.py): Package exports for Git abstraction models, exceptions, and managers.
+2. [`app/git/exceptions.py`](../app/git/exceptions.py): Domain-specific exception hierarchy (`GitIsolationError`, `RepositoryDirtyError`, `BranchExistsError`, `BranchNameInvalidError`, `WorktreeError`, `MainBranchProtectionError`, `PlanNotApprovedError`).
+3. [`app/git/models.py`](../app/git/models.py): Domain dataclasses and enums (`IsolationStatus`, `GitRepositoryStatus`, `GitIsolationContext`).
+4. [`app/git/manager.py`](../app/git/manager.py): Strictly typed Git abstraction wrapping `git.Repo` with input sanitization, collision guards, protected branch guards, and worktree operations.
+5. [`app/git/isolation.py`](../app/git/isolation.py): `GitIsolationManager` coordinating plan authorization verification, repository dirty checks, branch creation, worktree allocation, transactional rollback, and persistent storage.
+6. [`tests/test_git_manager.py`](../tests/test_git_manager.py): 10 unit tests for repository detection, dirty checks, branch sanitization, collision rejection, and protected branch defense.
+7. [`tests/test_git_isolation.py`](../tests/test_git_isolation.py): 12 unit tests for isolation state machine, approved plan prerequisites, dirty repo refusal, transactional rollback, and concurrent task isolation.
+8. [`tests/test_git_security.py`](../tests/test_git_security.py): 6 security tests verifying defense against branch name injection (`..`, `;`, `--force`, whitespace), protected branch deletion prevention, and AI tool isolation bypass prevention.
+9. [`tests/test_cli_isolation.py`](../tests/test_cli_isolation.py): 7 integration tests for `/prepare` and `/isolation` CLI commands.
+10. [`docs/PHASE_4_STEP_2_REPORT.md`](PHASE_4_STEP_2_REPORT.md): This report.
 
 ### Files Modified:
-1. [`requirements.txt`](file:///d:/Kris%20AI/requirements.txt): Added `gitpython>=3.1.40`.
-2. [`app/core/agent.py`](file:///d:/Kris%20AI/app/core/agent.py): Injected `isolation_manager: Optional[GitIsolationManager]` and added delegation methods `prepare_isolation`, `get_isolation_context`, `cleanup_isolation`.
-3. [`app/interfaces/cli.py`](file:///d:/Kris%20AI/app/interfaces/cli.py): Added `/prepare <plan_id>` and `/isolation <plan_id>` slash commands with user banners and error handling.
-4. [`app/main.py`](file:///d:/Kris%20AI/app/main.py): Bootstrapped `GitManager`, `DisposableWorkspaceManager`, and `GitIsolationManager`, injecting into the orchestrator.
-5. [`README.md`](file:///d:/Kris%20AI/README.md): Updated architecture diagram, capabilities, limitations, and test counts.
-6. [`docs/ARCHITECTURE.md`](file:///d:/Kris%20AI/docs/ARCHITECTURE.md): Added Section 6 detailing Git Isolation architecture, worktrees, and context lifecycle.
-7. [`docs/SECURITY.md`](file:///d:/Kris%20AI/docs/SECURITY.md): Added Section 5 detailing Git Isolation security boundaries and anti-injection defenses.
-8. [`docs/LEARNING_GUIDE.md`](file:///d:/Kris%20AI/docs/LEARNING_GUIDE.md): Added `/prepare` execution trace, table entries, and comprehensive interview notes.
+1. [`requirements.txt`](../requirements.txt): Added `gitpython>=3.1.40`.
+2. [`app/core/agent.py`](../app/core/agent.py): Injected `isolation_manager: Optional[GitIsolationManager]` and added delegation methods `prepare_isolation`, `get_isolation_context`, `cleanup_isolation`.
+3. [`app/interfaces/cli.py`](../app/interfaces/cli.py): Added `/prepare <plan_id>` and `/isolation <plan_id>` slash commands with user banners and error handling.
+4. [`app/main.py`](../app/main.py): Bootstrapped `GitManager`, `DisposableWorkspaceManager`, and `GitIsolationManager`, injecting into the orchestrator.
+5. [`README.md`](../README.md): Updated architecture diagram, capabilities, limitations, and test counts.
+6. [`docs/ARCHITECTURE.md`](ARCHITECTURE.md): Added Section 6 detailing Git Isolation architecture, worktrees, and context lifecycle.
+7. [`docs/SECURITY.md`](SECURITY.md): Added Section 5 detailing Git Isolation security boundaries and anti-injection defenses.
+8. [`docs/LEARNING_GUIDE.md`](LEARNING_GUIDE.md): Added `/prepare` execution trace, table entries, and comprehensive interview notes.
 
 ---
 
 ## 3. Git Abstraction Design
 
-The [`GitManager`](file:///d:/Kris%20AI/app/git/manager.py) class encapsulates all Git interactions behind a strictly typed Python API. It uses `git.Repo` from `GitPython`.
+The [`GitManager`](../app/git/manager.py) class encapsulates all Git interactions behind a strictly typed Python API. It uses `git.Repo` from `GitPython`.
 
 ```text
 GitManager
@@ -101,7 +101,7 @@ GitManager
 
 ## 4. Workspace Integration
 
-Git worktrees are integrated seamlessly with the existing [`DisposableWorkspaceManager`](file:///d:/Kris%20AI/app/workspace/disposable.py):
+Git worktrees are integrated seamlessly with the existing [`DisposableWorkspaceManager`](../app/workspace/disposable.py):
 1. When `/prepare <plan_id>` is invoked, the `DisposableWorkspaceManager` allocates an authorized directory path within `.kris/workspaces/ws_task_<id>_<uuid>/`.
 2. `GitManager.create_worktree()` attaches the newly created branch `kris/task_<id>` directly to that path.
 3. Path containment rules established in Phase 3 and Foundation Hardening remain 100% active: path traversal (`../`), drive escapes (`C:\`), and null-byte injections are rejected.

@@ -13,13 +13,13 @@
 ## 1. Executive Implementation Summary
 
 Phase 3 elevates KRIS AI from a reactive conversation agent into a structured, extensible AI system equipped with:
-1. **Persistent Memory Subsystem**: SQLite-backed storage ([`SQLitePersistentMemory`](file:///d:/Kris%20AI/app/memory/persistent.py)) partitioned into conversations, user preferences, tasks, and system logs with bounded limits and secret scrubbing.
-2. **Multi-Provider Router**: Central factory ([`ProviderRouter`](file:///d:/Kris%20AI/app/providers/router.py)) supporting dynamic switching between offline test doubles (`MockProvider`), local GPU/CPU models (`OllamaProvider`), and cloud APIs (`GeminiProvider`).
-3. **Local AI / GPU Readiness**: Native Ollama local provider integration via standard library HTTP, paired with safe hardware telemetry ([`get_system_specs`](file:///d:/Kris%20AI/app/core/hardware.py)) and model quantization sizing guidelines.
-4. **Task Planning Engine**: Cycle-safe planning engine ([`PlanEngine`](file:///d:/Kris%20AI/app/planning/engine.py)) implementing Directed Acyclic Graph (DAG) cycle detection, dependency resolution, and state machine lifecycle tracking (Pending, Running, Completed, Failed, Blocked, Cancelled).
-5. **Authorized Workspace & Path Containment**: Strict path-jailed filesystem manager ([`WorkspaceManager`](file:///d:/Kris%20AI/app/workspace/manager.py)) protecting against directory traversal (`../`), null-byte injection, symlink escapes, and unauthorized modifications.
-6. **Self-Verification Engine**: Non-executing verification framework ([`VerificationEngine`](file:///d:/Kris%20AI/app/verification/verifiers.py)) featuring AST syntax parsing ([`PythonSyntaxVerifier`](file:///d:/Kris%20AI/app/verification/verifiers.py)), JSON validation, file integrity verification, and consecutive failure loop guards.
-7. **Scoped Autonomy Policy**: Fine-grained permission model ([`PermissionScope`](file:///d:/Kris%20AI/app/security/permissions.py) & [`SecurityPolicy`](file:///d:/Kris%20AI/app/security/permissions.py)) bounding tool execution by project, tool whitelist, and autonomy ceiling.
+1. **Persistent Memory Subsystem**: SQLite-backed storage ([`SQLitePersistentMemory`](../app/memory/persistent.py)) partitioned into conversations, user preferences, tasks, and system logs with bounded limits and secret scrubbing.
+2. **Multi-Provider Router**: Central factory ([`ProviderRouter`](../app/providers/router.py)) supporting dynamic switching between offline test doubles (`MockProvider`), local GPU/CPU models (`OllamaProvider`), and cloud APIs (`GeminiProvider`).
+3. **Local AI / GPU Readiness**: Native Ollama local provider integration via standard library HTTP, paired with safe hardware telemetry ([`get_system_specs`](../app/core/hardware.py)) and model quantization sizing guidelines.
+4. **Task Planning Engine**: Cycle-safe planning engine ([`PlanEngine`](../app/planning/engine.py)) implementing Directed Acyclic Graph (DAG) cycle detection, dependency resolution, and state machine lifecycle tracking (Pending, Running, Completed, Failed, Blocked, Cancelled).
+5. **Authorized Workspace & Path Containment**: Strict path-jailed filesystem manager ([`WorkspaceManager`](../app/workspace/manager.py)) protecting against directory traversal (`../`), null-byte injection, symlink escapes, and unauthorized modifications.
+6. **Self-Verification Engine**: Non-executing verification framework ([`VerificationEngine`](../app/verification/verifiers.py)) featuring AST syntax parsing ([`PythonSyntaxVerifier`](../app/verification/verifiers.py)), JSON validation, file integrity verification, and consecutive failure loop guards.
+7. **Scoped Autonomy Policy**: Fine-grained permission model ([`PermissionScope`](../app/security/permissions.py) & [`SecurityPolicy`](../app/security/permissions.py)) bounding tool execution by project, tool whitelist, and autonomy ceiling.
 
 ---
 
@@ -27,30 +27,30 @@ Phase 3 elevates KRIS AI from a reactive conversation agent into a structured, e
 
 | File | Purpose / Responsibility |
 |---|---|
-| [`app/memory/base.py`](file:///d:/Kris%20AI/app/memory/base.py) | Abstract base class `BasePersistentMemory`, `MemoryRecord` dataclass, `MemoryCategory` enum, and regex-based `scrub_secrets` token sanitizer. |
-| [`app/memory/persistent.py`](file:///d:/Kris%20AI/app/memory/persistent.py) | Standard-library SQLite implementation `SQLitePersistentMemory` with parameterized queries, automatic schema/index initialization, bounded retrieval, and secret exclusion. |
-| [`app/providers/ollama_provider.py`](file:///d:/Kris%20AI/app/providers/ollama_provider.py) | Local AI provider for Ollama (`/api/chat`) using standard library `urllib.request`. Zero external cloud egress, zero API keys required. |
-| [`app/providers/router.py`](file:///d:/Kris%20AI/app/providers/router.py) | `ProviderRouter` factory supporting dynamic provider selection between `mock`, `gemini`, and `ollama` with optional safe fallback. |
-| [`app/core/hardware.py`](file:///d:/Kris%20AI/app/core/hardware.py) | Safe system hardware inspection (`get_system_specs`) and VRAM/RAM model sizing recommendations (`get_model_recommendations`). |
-| [`app/planning/models.py`](file:///d:/Kris%20AI/app/planning/models.py) | Domain models: `TaskStatus`, `Task`, and `Plan` with dependency resolution logic (`get_next_runnable_task`). |
-| [`app/planning/engine.py`](file:///d:/Kris%20AI/app/planning/engine.py) | `PlanEngine` validator enforcing unique task IDs, dependency references, and DFS-based Directed Acyclic Graph (DAG) cycle detection. |
-| [`app/planning/__init__.py`](file:///d:/Kris%20AI/app/planning/__init__.py) | Planning subsystem exports. |
-| [`app/workspace/manager.py`](file:///d:/Kris%20AI/app/workspace/manager.py) | `WorkspaceManager` path containment manager blocking path traversal (`../`), absolute escapes, symlink escapes, and unauthorized writes. |
-| [`app/workspace/tools.py`](file:///d:/Kris%20AI/app/workspace/tools.py) | Controlled tools: `ReadWorkspaceFileTool` (Level 0), `ListWorkspaceDirTool` (Level 0), `WriteWorkspaceFileTool` (Level 2). |
-| [`app/workspace/__init__.py`](file:///d:/Kris%20AI/app/workspace/__init__.py) | Workspace subsystem exports. |
-| [`app/verification/base.py`](file:///d:/Kris%20AI/app/verification/base.py) | Verification contract: `VerificationStatus`, `VerificationResult`, and `BaseVerifier`. |
-| [`app/verification/verifiers.py`](file:///d:/Kris%20AI/app/verification/verifiers.py) | Safe standard-library verifiers (`PythonSyntaxVerifier`, `JsonFormatVerifier`, `FileIntegrityVerifier`) and `VerificationEngine` with loop limits. |
-| [`app/verification/__init__.py`](file:///d:/Kris%20AI/app/verification/__init__.py) | Verification subsystem exports. |
-| [`app/security/permissions.py`](file:///d:/Kris%20AI/app/security/permissions.py) | `PermissionScope` and `SecurityPolicy` defining scoped boundaries for projects, whitelisted tools, and autonomy levels. |
-| [`app/security/__init__.py`](file:///d:/Kris%20AI/app/security/__init__.py) | Security package exports. |
-| [`tests/test_persistent_memory.py`](file:///d:/Kris%20AI/tests/test_persistent_memory.py) | Unit and security tests for persistent memory (11 tests). |
-| [`tests/test_router.py`](file:///d:/Kris%20AI/tests/test_router.py) | Unit tests for provider routing and hardware inspection (9 tests). |
-| [`tests/test_ollama.py`](file:///d:/Kris%20AI/tests/test_ollama.py) | Offline unit and error-handling tests for OllamaProvider (7 tests). |
-| [`tests/test_planning.py`](file:///d:/Kris%20AI/tests/test_planning.py) | Unit and safety tests for planning engine, DAG cycles, and dependencies (10 tests). |
-| [`tests/test_workspace.py`](file:///d:/Kris%20AI/tests/test_workspace.py) | Path containment, path traversal attacks, and workspace tools tests (11 tests). |
-| [`tests/test_verification.py`](file:///d:/Kris%20AI/tests/test_verification.py) | AST syntax parsing, JSON checks, file integrity, and retry loop limits (10 tests). |
-| [`tests/test_phase3_security.py`](file:///d:/Kris%20AI/tests/test_phase3_security.py) | Scoped permissions, autonomy boundary enforcement, and zero-shell tests (5 tests). |
-| [`docs/PHASE_3_REPORT.md`](file:///d:/Kris%20AI/docs/PHASE_3_REPORT.md) | This report. |
+| [`app/memory/base.py`](../app/memory/base.py) | Abstract base class `BasePersistentMemory`, `MemoryRecord` dataclass, `MemoryCategory` enum, and regex-based `scrub_secrets` token sanitizer. |
+| [`app/memory/persistent.py`](../app/memory/persistent.py) | Standard-library SQLite implementation `SQLitePersistentMemory` with parameterized queries, automatic schema/index initialization, bounded retrieval, and secret exclusion. |
+| [`app/providers/ollama_provider.py`](../app/providers/ollama_provider.py) | Local AI provider for Ollama (`/api/chat`) using standard library `urllib.request`. Zero external cloud egress, zero API keys required. |
+| [`app/providers/router.py`](../app/providers/router.py) | `ProviderRouter` factory supporting dynamic provider selection between `mock`, `gemini`, and `ollama` with optional safe fallback. |
+| [`app/core/hardware.py`](../app/core/hardware.py) | Safe system hardware inspection (`get_system_specs`) and VRAM/RAM model sizing recommendations (`get_model_recommendations`). |
+| [`app/planning/models.py`](../app/planning/models.py) | Domain models: `TaskStatus`, `Task`, and `Plan` with dependency resolution logic (`get_next_runnable_task`). |
+| [`app/planning/engine.py`](../app/planning/engine.py) | `PlanEngine` validator enforcing unique task IDs, dependency references, and DFS-based Directed Acyclic Graph (DAG) cycle detection. |
+| [`app/planning/__init__.py`](../app/planning/__init__.py) | Planning subsystem exports. |
+| [`app/workspace/manager.py`](../app/workspace/manager.py) | `WorkspaceManager` path containment manager blocking path traversal (`../`), absolute escapes, symlink escapes, and unauthorized writes. |
+| [`app/workspace/tools.py`](../app/workspace/tools.py) | Controlled tools: `ReadWorkspaceFileTool` (Level 0), `ListWorkspaceDirTool` (Level 0), `WriteWorkspaceFileTool` (Level 2). |
+| [`app/workspace/__init__.py`](../app/workspace/__init__.py) | Workspace subsystem exports. |
+| [`app/verification/base.py`](../app/verification/base.py) | Verification contract: `VerificationStatus`, `VerificationResult`, and `BaseVerifier`. |
+| [`app/verification/verifiers.py`](../app/verification/verifiers.py) | Safe standard-library verifiers (`PythonSyntaxVerifier`, `JsonFormatVerifier`, `FileIntegrityVerifier`) and `VerificationEngine` with loop limits. |
+| [`app/verification/__init__.py`](../app/verification/__init__.py) | Verification subsystem exports. |
+| [`app/security/permissions.py`](../app/security/permissions.py) | `PermissionScope` and `SecurityPolicy` defining scoped boundaries for projects, whitelisted tools, and autonomy levels. |
+| [`app/security/__init__.py`](../app/security/__init__.py) | Security package exports. |
+| [`tests/test_persistent_memory.py`](../tests/test_persistent_memory.py) | Unit and security tests for persistent memory (11 tests). |
+| [`tests/test_router.py`](../tests/test_router.py) | Unit tests for provider routing and hardware inspection (9 tests). |
+| [`tests/test_ollama.py`](../tests/test_ollama.py) | Offline unit and error-handling tests for OllamaProvider (7 tests). |
+| [`tests/test_planning.py`](../tests/test_planning.py) | Unit and safety tests for planning engine, DAG cycles, and dependencies (10 tests). |
+| [`tests/test_workspace.py`](../tests/test_workspace.py) | Path containment, path traversal attacks, and workspace tools tests (11 tests). |
+| [`tests/test_verification.py`](../tests/test_verification.py) | AST syntax parsing, JSON checks, file integrity, and retry loop limits (10 tests). |
+| [`tests/test_phase3_security.py`](../tests/test_phase3_security.py) | Scoped permissions, autonomy boundary enforcement, and zero-shell tests (5 tests). |
+| [`docs/PHASE_3_REPORT.md`](PHASE_3_REPORT.md) | This report. |
 
 ---
 
@@ -58,12 +58,12 @@ Phase 3 elevates KRIS AI from a reactive conversation agent into a structured, e
 
 | File | Changes Made |
 |---|---|
-| [`app/core/agent.py`](file:///d:/Kris%20AI/app/core/agent.py) | Added optional `persistent_memory` and `scope` parameters to `Agent.__init__`; passes `scope` to `tool_registry.execute()`; persists conversation turns to `persistent_memory`. |
-| [`app/tools/registry.py`](file:///d:/Kris%20AI/app/tools/registry.py) | Extended `ToolRegistry.execute()` to accept `scope: Optional[PermissionScope] = None` and evaluate policies via `SecurityPolicy`. Preserved 100% backward compatibility with `max_allowed_level`. |
-| [`app/providers/__init__.py`](file:///d:/Kris%20AI/app/providers/__init__.py) | Exported `OllamaProvider`, `ProviderRouter`, and `get_provider`. |
-| [`app/memory/__init__.py`](file:///d:/Kris%20AI/app/memory/__init__.py) | Exported `BasePersistentMemory`, `SQLitePersistentMemory`, `MemoryRecord`, `MemoryCategory`, and `scrub_secrets`. |
-| [`app/main.py`](file:///d:/Kris%20AI/app/main.py) | Updated `create_agent()` bootstrap to use `ProviderRouter.create_provider()`. |
-| [`README.md`](file:///d:/Kris%20AI/README.md) | Updated architecture diagram, capabilities, limitations, and documentation index. |
+| [`app/core/agent.py`](../app/core/agent.py) | Added optional `persistent_memory` and `scope` parameters to `Agent.__init__`; passes `scope` to `tool_registry.execute()`; persists conversation turns to `persistent_memory`. |
+| [`app/tools/registry.py`](../app/tools/registry.py) | Extended `ToolRegistry.execute()` to accept `scope: Optional[PermissionScope] = None` and evaluate policies via `SecurityPolicy`. Preserved 100% backward compatibility with `max_allowed_level`. |
+| [`app/providers/__init__.py`](../app/providers/__init__.py) | Exported `OllamaProvider`, `ProviderRouter`, and `get_provider`. |
+| [`app/memory/__init__.py`](../app/memory/__init__.py) | Exported `BasePersistentMemory`, `SQLitePersistentMemory`, `MemoryRecord`, `MemoryCategory`, and `scrub_secrets`. |
+| [`app/main.py`](../app/main.py) | Updated `create_agent()` bootstrap to use `ProviderRouter.create_provider()`. |
+| [`README.md`](../README.md) | Updated architecture diagram, capabilities, limitations, and documentation index. |
 
 ---
 
@@ -235,7 +235,7 @@ Security Policy Check                  BaseTool.validate_input
 ### Component 1: Persistent Memory (`SQLitePersistentMemory`)
 - **What is it?** A local, on-disk storage engine using SQLite to preserve conversations, preferences, tasks, and system logs across terminal sessions.
 - **Why do we need it?** Phase 1 memory was purely in-process (`collections.deque`); closing the CLI erased all context. Persistent memory gives KRIS AI continuity without requiring an expensive or complex external database server.
-- **Where is it?** [`app/memory/persistent.py`](file:///d:/Kris%20AI/app/memory/persistent.py) and [`app/memory/base.py`](file:///d:/Kris%20AI/app/memory/base.py).
+- **Where is it?** [`app/memory/persistent.py`](../app/memory/persistent.py) and [`app/memory/base.py`](../app/memory/base.py).
 - **Responsible Class**: `SQLitePersistentMemory` implementing `BasePersistentMemory`.
 - **Internal Flow**: The caller invokes `store_record(category, content, key, metadata)`. The string is scrubbed against `SECRET_PATTERNS`, payload length is verified, and a parameterized `INSERT` or `UPDATE` is committed to SQLite.
 - **Connection to other components**: Injected into `Agent(persistent_memory=...)`. When a conversation turn finishes, the agent persists a snapshot.
@@ -245,7 +245,7 @@ Security Policy Check                  BaseTool.validate_input
 ### Component 2: Provider Router (`ProviderRouter`)
 - **What is it?** A factory and router that instantiates the configured AI provider (`mock`, `gemini`, `ollama`).
 - **Why do we need it?** Prevents hardcoding KRIS AI to any single model or cloud vendor.
-- **Where is it?** [`app/providers/router.py`](file:///d:/Kris%20AI/app/providers/router.py).
+- **Where is it?** [`app/providers/router.py`](../app/providers/router.py).
 - **Responsible Class**: `ProviderRouter`.
 - **Internal Flow**: Reads `Settings.ai_provider`, validates the name against `SUPPORTED_PROVIDERS`, and instantiates the matching provider class with dependency-injected credentials and timeouts.
 - **Connection to other components**: Used in `app/main.py:create_agent()` to supply the agent with its reasoning engine.
@@ -255,7 +255,7 @@ Security Policy Check                  BaseTool.validate_input
 ### Component 3: Local AI & GPU Readiness (`OllamaProvider` & `hardware.py`)
 - **What is it?** A local provider communicating with local Ollama instances (`http://localhost:11434`) and a system inspection module providing hardware guidance.
 - **Why do we need it?** Long-term privacy, offline autonomy, and zero operational API costs require running open-weight models locally on user GPUs.
-- **Where is it?** [`app/providers/ollama_provider.py`](file:///d:/Kris%20AI/app/providers/ollama_provider.py) and [`app/core/hardware.py`](file:///d:/Kris%20AI/app/core/hardware.py).
+- **Where is it?** [`app/providers/ollama_provider.py`](../app/providers/ollama_provider.py) and [`app/core/hardware.py`](../app/core/hardware.py).
 - **Responsible Class/Functions**: `OllamaProvider`, `get_system_specs()`, `get_model_recommendations()`.
 - **Internal Flow**: Translates messages and tools to Ollama's native `/api/chat` JSON format via `urllib.request`. If Ollama is offline, catches `URLError` and returns a clean, actionable message (`Ensure Ollama is running ('ollama serve')`).
 - **Why this design?** Standard library HTTP calls mean no heavy C-extensions or external frameworks are needed in KRIS AI itself.
@@ -264,7 +264,7 @@ Security Policy Check                  BaseTool.validate_input
 ### Component 4: Planning Engine (`PlanEngine`)
 - **What is it?** A cycle-safe state machine for creating, validating, and sequencing multi-step task plans.
 - **Why do we need it?** Complex user requests (e.g. "Create a login feature") cannot be executed in a single conversational turn. They require explicit task decomposition, dependency tracking, and verification.
-- **Where is it?** [`app/planning/engine.py`](file:///d:/Kris%20AI/app/planning/engine.py) and [`app/planning/models.py`](file:///d:/Kris%20AI/app/planning/models.py).
+- **Where is it?** [`app/planning/engine.py`](../app/planning/engine.py) and [`app/planning/models.py`](../app/planning/models.py).
 - **Responsible Class**: `PlanEngine` and `Plan`.
 - **Internal Flow**: `create_plan()` builds tasks, validates references, and runs a Depth-First Search (DFS) three-color algorithm to detect cycles. `get_next_runnable_task()` resolves dependencies dynamically.
 - **Connection to other components**: Prepares KRIS AI for autonomous multi-step execution. Crucially, the planner produces data structures; it does NOT execute tools.
@@ -274,7 +274,7 @@ Security Policy Check                  BaseTool.validate_input
 ### Component 5: Workspace Path Containment (`WorkspaceManager`)
 - **What is it?** A path-jailed file manager restricting filesystem access to an authorized root directory.
 - **Why do we need it?** Giving an AI assistant coding capabilities without strict containment creates massive risk (e.g. reading `/etc/shadow`, overwriting `C:\Windows\System32`, or leaking SSH keys).
-- **Where is it?** [`app/workspace/manager.py`](file:///d:/Kris%20AI/app/workspace/manager.py) and [`app/workspace/tools.py`](file:///d:/Kris%20AI/app/workspace/tools.py).
+- **Where is it?** [`app/workspace/manager.py`](../app/workspace/manager.py) and [`app/workspace/tools.py`](../app/workspace/tools.py).
 - **Responsible Class**: `WorkspaceManager`.
 - **Internal Flow**: `resolve_safe_path(rel_path)` canonicalizes the path using `.resolve()`. It asserts that `root_path in candidate.parents` or `candidate == root_path`. If not, raises `WorkspaceSecurityError`.
 - **Connection to other components**: Wraps `ReadWorkspaceFileTool`, `ListWorkspaceDirTool`, and `WriteWorkspaceFileTool`.
@@ -284,7 +284,7 @@ Security Policy Check                  BaseTool.validate_input
 ### Component 6: Verification Engine (`VerificationEngine`)
 - **What is it?** A suite of non-executing checks that evaluates whether work completed by KRIS AI meets correctness standards.
 - **Why do we need it?** LLMs produce hallucinated code with syntax errors or malformed JSON. KRIS AI must verify its work before declaring a task complete.
-- **Where is it?** [`app/verification/verifiers.py`](file:///d:/Kris%20AI/app/verification/verifiers.py) and [`app/verification/base.py`](file:///d:/Kris%20AI/app/verification/base.py).
+- **Where is it?** [`app/verification/verifiers.py`](../app/verification/verifiers.py) and [`app/verification/base.py`](../app/verification/base.py).
 - **Responsible Class**: `VerificationEngine`, `PythonSyntaxVerifier`, `JsonFormatVerifier`.
 - **Internal Flow**: Code is passed to `ast.parse()`. If a `SyntaxError` is raised, it is caught and converted into a structured `VerificationResult.fail()` containing the exact line and offset.
 - **Why this design?** AST parsing validates syntax without running `python script.py` or executing code, preventing accidental execution of malicious scripts.
@@ -293,7 +293,7 @@ Security Policy Check                  BaseTool.validate_input
 ### Component 7: Scoped Autonomy Policy (`PermissionScope` & `SecurityPolicy`)
 - **What is it?** A fine-grained authorization layer bounding tool execution by project, tool whitelist, and autonomy ceiling.
 - **Why do we need it?** A user saying "Work on project X" must not grant the AI permission to access project Y or format storage drives.
-- **Where is it?** [`app/security/permissions.py`](file:///d:/Kris%20AI/app/security/permissions.py).
+- **Where is it?** [`app/security/permissions.py`](../app/security/permissions.py).
 - **Responsible Class**: `PermissionScope` and `SecurityPolicy`.
 - **Internal Flow**: Evaluates tool requests against `is_tool_whitelisted()`, `max_autonomy_level`, and `LEVEL_4` prohibition. Returns `(is_allowed, reason)`.
 - **Why this design?** Principle of Least Privilege: Every task or session operates with the minimum required authority.

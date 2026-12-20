@@ -85,11 +85,11 @@ The `Agent` orchestrator interacts with persistent memory through two primary me
 3. **Automatic Preference Detection**: When a user states `"My preferred name is KRISGON"`, the agent detects the pattern and durably persists it (`preferred_name = KRISGON`).
 
 ### How SQLite Is Isolated
-The Agent and higher-level tools **never** directly import or call `sqlite3`. Instead, all persistent storage is mediated by the `BasePersistentMemory` abstract base class defined in [`app/memory/base.py`](file:///d:/Kris%20AI/app/memory/base.py). The concrete `SQLitePersistentMemory` implementation in [`app/memory/persistent.py`](file:///d:/Kris%20AI/app/memory/persistent.py) encapsulates all SQL queries, connection pooling, table schemas, and serialization. This architecture allows the storage engine to be replaced with PostgreSQL, Redis, or a vector store in future phases without modifying the `Agent`.
+The Agent and higher-level tools **never** directly import or call `sqlite3`. Instead, all persistent storage is mediated by the `BasePersistentMemory` abstract base class defined in [`app/memory/base.py`](../app/memory/base.py). The concrete `SQLitePersistentMemory` implementation in [`app/memory/persistent.py`](../app/memory/persistent.py) encapsulates all SQL queries, connection pooling, table schemas, and serialization. This architecture allows the storage engine to be replaced with PostgreSQL, Redis, or a vector store in future phases without modifying the `Agent`.
 
 ### Security Boundaries
 - **Payload Limits**: Record contents are capped at 50,000 characters and keys at 250 characters to prevent DoS attacks.
-- **Secret Scrubbing**: Before any record is written to disk, [`scrub_secrets()`](file:///d:/Kris%20AI/app/memory/base.py#L33) scans the text for Google API keys, OpenAI keys, Bearer tokens, and custom secrets, replacing them with `[REDACTED_SECRET]`.
+- **Secret Scrubbing**: Before any record is written to disk, [`scrub_secrets()`](../app/memory/base.py#L33) scans the text for Google API keys, OpenAI keys, Bearer tokens, and custom secrets, replacing them with `[REDACTED_SECRET]`.
 - **Query Bounds**: Retrieval limits are strictly clamped (`MAX_RETRIEVAL_LIMIT = 50`) to prevent memory exhaustion during queries.
 
 ---
@@ -97,7 +97,7 @@ The Agent and higher-level tools **never** directly import or call `sqlite3`. In
 ## 3. Disposable Workspace Subsystem
 
 ### What It Is
-The disposable workspace subsystem (`DisposableWorkspace` and `DisposableWorkspaceManager` in [`app/workspace/disposable.py`](file:///d:/Kris%20AI/app/workspace/disposable.py)) creates isolated, ephemeral working directories for specific development tasks.
+The disposable workspace subsystem (`DisposableWorkspace` and `DisposableWorkspaceManager` in [`app/workspace/disposable.py`](../app/workspace/disposable.py)) creates isolated, ephemeral working directories for specific development tasks.
 
 ### Why KRIS Needs It
 In autonomous or semi-autonomous development, allowing an AI model to directly edit project files in place creates severe risks: syntax corruption, accidental file deletion, or partial broken refactorings. 
@@ -110,13 +110,13 @@ CREATE ──► USE ──► VERIFY ──► KEEP / DISCARD
 ```
 - **CREATE**: `DisposableWorkspaceManager.create_workspace(task_id)` generates a safe ID (e.g. `ws_task_<clean_id>_<uuid>`) and creates an empty directory under `.kris/workspaces/`.
 - **USE**: The workspace state transitions to `IN_USE` (`ACTIVE`) as files are written and modified within the isolated directory.
-- **VERIFY**: The workspace files are evaluated against [`VerificationEngine`](file:///d:/Kris%20AI/app/verification/verifiers.py) (AST syntax, JSON validity, file integrity). Upon passing, the state transitions to `VERIFIED`.
+- **VERIFY**: The workspace files are evaluated against [`VerificationEngine`](../app/verification/verifiers.py) (AST syntax, JSON validity, file integrity). Upon passing, the state transitions to `VERIFIED`.
 - **KEEP / DISCARD**: If the task succeeds or debugging is requested, the workspace can be marked `KEPT`. When finished or rejected, `discard_workspace()` safely removes the directory and transitions to `DISCARDED`.
 
 ### Path Jail Containment
-Every disposable workspace wraps a dedicated [`WorkspaceManager`](file:///d:/Kris%20AI/app/workspace/manager.py) instance rooted at the task directory. All path operations enforce:
+Every disposable workspace wraps a dedicated [`WorkspaceManager`](../app/workspace/manager.py) instance rooted at the task directory. All path operations enforce:
 - **Canonical Path Resolution**: `pathlib.Path.resolve()` is used to resolve real paths, preventing symlink escapes.
-- **Relative-To Containment**: Any path that is not strictly `is_relative_to(workspace_root)` raises [`WorkspaceSecurityError`](file:///d:/Kris%20AI/app/workspace/manager.py#L19).
+- **Relative-To Containment**: Any path that is not strictly `is_relative_to(workspace_root)` raises [`WorkspaceSecurityError`](../app/workspace/manager.py#L19).
 - **Prohibited Patterns**: `..`, `../`, `..\\`, Windows absolute drive paths (`C:\...`), POSIX roots (`/...`), and null bytes (`\0`) are immediately blocked.
 
 ### Cleanup Safety & Containment
@@ -126,13 +126,13 @@ Because workspace deletion is inherently destructive, `DisposableWorkspaceManage
 - **Preservation of Kept Workspaces**: Workspaces marked `KEPT` are protected from bulk cleanup unless explicitly forced.
 
 ### Relationship to Tasks
-The planning system's [`Task`](file:///d:/Kris%20AI/app/planning/models.py#L27) model includes an optional `workspace_id: Optional[str] = None` attribute. When a plan executes a task requiring file operations, it binds a disposable workspace to the task ID.
+The planning system's [`Task`](../app/planning/models.py#L27) model includes an optional `workspace_id: Optional[str] = None` attribute. When a plan executes a task requiring file operations, it binds a disposable workspace to the task ID.
 
 ---
 
 ## 4. Bootstrap and Dependency Injection
 
-KRIS AI avoids hidden global state through explicit dependency injection in [`app/main.py`](file:///d:/Kris%20AI/app/main.py):
+KRIS AI avoids hidden global state through explicit dependency injection in [`app/main.py`](../app/main.py):
 
 ```text
 Settings (app/core/config.py)
@@ -192,7 +192,7 @@ Human Approval Gate (CLI)
 
 ### 5.1 Task Intake Model (`UserTask`)
 A **Task** represents an untrusted user request for development work (e.g. `"Implement user authentication"`).
-- **Domain Representation**: [`UserTask`](file:///d:/Kris%20AI/app/planning/models.py#L32) encapsulates:
+- **Domain Representation**: [`UserTask`](../app/planning/models.py#L32) encapsulates:
   - `id`: Safe, unique task identifier (`task_<uuid>`).
   - `description`: Raw user intent, treated strictly as **untrusted data**.
   - `title`: Short summarized heading.
@@ -205,14 +205,14 @@ A **Task** represents an untrusted user request for development work (e.g. `"Imp
 
 ### 5.2 Plan Model (`Plan` & `Task`)
 A **Plan** represents a structured, directed engineering workflow required to accomplish a task.
-- **Domain Representation**: [`Plan`](file:///d:/Kris%20AI/app/planning/models.py#L82) holds an ordered sequence of explicit steps (`Task` items) forming a Directed Acyclic Graph (DAG).
+- **Domain Representation**: [`Plan`](../app/planning/models.py#L82) holds an ordered sequence of explicit steps (`Task` items) forming a Directed Acyclic Graph (DAG).
 - **Step Attributes**:
   - `step_id`: Unique identifier (e.g. `step_1`, `step_2`).
   - `title`: Human-readable summary of the step.
   - `description`: Detailed description of the operation.
   - `dependencies`: List of prerequisite step IDs that must complete before this step can begin.
   - `status`: Execution status of the individual step.
-- **Standard Engineering Sequence**: Default plans generated by [`PlanEngine.generate_plan()`](file:///d:/Kris%20AI/app/planning/engine.py#L110) decompose development tasks into an explicit 6-step DAG:
+- **Standard Engineering Sequence**: Default plans generated by [`PlanEngine.generate_plan()`](../app/planning/engine.py#L110) decompose development tasks into an explicit 6-step DAG:
   1. Inspect architecture and dependencies (`deps: []`)
   2. Identify requirements and constraints (`deps: [step_1]`)
   3. Design components and interfaces (`deps: [step_2]`)
@@ -221,7 +221,7 @@ A **Plan** represents a structured, directed engineering workflow required to ac
   6. Run verification and integrity checks (`deps: [step_5]`)
 
 ### 5.3 Plan Validation Engine (`PlanEngine.validate_plan`)
-Before any plan is presented to the user or submitted for approval, [`PlanEngine.validate_plan()`](file:///d:/Kris%20AI/app/planning/engine.py#L32) rigorously validates its structural integrity:
+Before any plan is presented to the user or submitted for approval, [`PlanEngine.validate_plan()`](../app/planning/engine.py#L32) rigorously validates its structural integrity:
 1. **Goal Verification**: Rejects empty, whitespace-only, or missing goal strings.
 2. **Step Count**: Rejects empty plans containing 0 steps.
 3. **Unique Step IDs**: Rejects plans containing duplicate step identifiers.
@@ -250,7 +250,7 @@ READY_FOR_APPROVAL
 - `CANCELLED`: Aborted prior to or during evaluation. Cannot be approved.
 
 ### 5.5 Approval Service (`ApprovalManager`)
-The [`ApprovalManager`](file:///d:/Kris%20AI/app/planning/approval.py) is a dedicated, decoupled component managing the human authorization gate:
+The [`ApprovalManager`](../app/planning/approval.py) is a dedicated, decoupled component managing the human authorization gate:
 - **Separation of Concerns**: Approval logic is isolated from the `Agent` and the CLI.
 - **AI Self-Approval Prevention**: The approval service explicitly detects and blocks automated entities (`PROHIBITED_APPROVERS`), permanently forbidding the AI model from approving its own plans.
 - **Durable Persistence**: Automatically syncs tasks and plans to SQLite persistent memory under `category=MemoryCategory.TASK`, ensuring plans survive process restarts.
@@ -313,10 +313,10 @@ READY_FOR_DEVELOPMENT
  (git.Repo / kris/task_...)                             (.kris/workspaces/ws_...)
 ```
 
-1. [`GitManager`](file:///d:/Kris%20AI/app/git/manager.py): Wraps Git operations behind a strictly typed Python abstraction (`GitPython`). Exposes only safe, deterministic operations. Never permits raw command strings or arbitrary shell invocations.
-2. [`DisposableWorkspaceManager`](file:///d:/Kris%20AI/app/workspace/disposable.py): Allocates and manages isolated directories inside `.kris/workspaces/` with strict path jailing and lifecycle tracking.
-3. [`GitIsolationManager`](file:///d:/Kris%20AI/app/git/isolation.py): Coordinates repository verification, branch creation, worktree mounting, transactional rollback, and SQLite persistence.
-4. [`GitIsolationContext`](file:///d:/Kris%20AI/app/git/models.py): Strongly typed dataclass recording task ID, plan ID, branch name, workspace ID, workspace path, lifecycle status, and creation timestamps.
+1. [`GitManager`](../app/git/manager.py): Wraps Git operations behind a strictly typed Python abstraction (`GitPython`). Exposes only safe, deterministic operations. Never permits raw command strings or arbitrary shell invocations.
+2. [`DisposableWorkspaceManager`](../app/workspace/disposable.py): Allocates and manages isolated directories inside `.kris/workspaces/` with strict path jailing and lifecycle tracking.
+3. [`GitIsolationManager`](../app/git/isolation.py): Coordinates repository verification, branch creation, worktree mounting, transactional rollback, and SQLite persistence.
+4. [`GitIsolationContext`](../app/git/models.py): Strongly typed dataclass recording task ID, plan ID, branch name, workspace ID, workspace path, lifecycle status, and creation timestamps.
 
 ### 6.3 Why Git Worktrees?
 A **Git worktree** allows multiple working directories to be attached to the same repository simultaneously, with each worktree checking out a different branch:
@@ -553,7 +553,7 @@ The AI model can reason, suggest edits, and formulate plans, but it **never cont
 - The LLM cannot invent tasks, jump dependencies, or alter plans during execution.
 
 ### 8.2 The Orchestrator (`DevelopmentOrchestrator`)
-Located in [`app/development/orchestrator.py`](file:///d:/Kris%20AI/app/development/orchestrator.py), the `DevelopmentOrchestrator` coordinates:
+Located in [`app/development/orchestrator.py`](../app/development/orchestrator.py), the `DevelopmentOrchestrator` coordinates:
 1. `PlanEngine`: Structural DAG validation and task decomposition.
 2. `ApprovalManager`: Human gate for plan-level authorization.
 3. `GitIsolationManager`: Worktree and branch safety management.
@@ -637,7 +637,7 @@ After a step executes its planned tool actions, the orchestrator transitions to 
 - If verification fails: Retries are incremented. If `retries <= max_retries_per_step`, the step transitions to `FAILED` for a controlled retry. If `retries > max_retries_per_step`, the step transitions to `BLOCKED`.
 
 ### 8.9 Structured Worktree Diff (`GetWorkspaceDiffTool`)
-Located in [`app/development/tools.py`](file:///d:/Kris%20AI/app/development/tools.py#L533) and backed by [`GitManager.get_worktree_diff()`](file:///d:/Kris%20AI/app/git/manager.py#L355):
+Located in [`app/development/tools.py`](../app/development/tools.py#L533) and backed by [`GitManager.get_worktree_diff()`](../app/git/manager.py#L355):
 - **Read-Only**: Computes unified diff without modifying files or git refs.
 - **Output-Bounded**: Truncated at `max_bytes` (100,000 bytes) to prevent memory DoS.
 - **Zero Raw Shell**: Inspects tracked and untracked changes via `GitPython` object methods or safe file scans.
@@ -645,6 +645,6 @@ Located in [`app/development/tools.py`](file:///d:/Kris%20AI/app/development/too
 - **Zero Automatic Commit or Merge**: The worktree remains an uncommitted review sandbox.
 
 ### 8.10 Structured Audit Trail
-The orchestrator maintains an append-only in-memory log of [`AuditEvent`](file:///d:/Kris%20AI/app/development/orchestrator.py#L74) records tracking every transition:
+The orchestrator maintains an append-only in-memory log of [`AuditEvent`](../app/development/orchestrator.py#L74) records tracking every transition:
 - `STEP_TRANSITION_READY`, `CONFIRMATION_REQUESTED`, `CONFIRMATION_GRANTED`, `CONFIRMATION_REJECTED`, `STEP_TRANSITION_IN_PROGRESS`, `TOOL_ACTION_EXECUTED`, `STEP_TRANSITION_VERIFYING`, `STEP_COMPLETED`, `STEP_FAILED`, `STEP_BLOCKED`.
 - Enables complete observability and historical forensics for all agent operations.

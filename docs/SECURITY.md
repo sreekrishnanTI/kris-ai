@@ -102,7 +102,7 @@ Every capability in KRIS AI is classified into one of five non-negotiable autono
 - Kept workspaces (`WorkspaceLifecycleState.KEPT`) are preserved for debugging and auditing.
 
 ### H. Persistent Memory Secret Scrubbing
-- Before any record is committed to SQLite persistent storage, [`scrub_secrets()`](file:///d:/Kris%20AI/app/memory/base.py#L33) strips known secret signatures (Google API keys, OpenAI tokens, Bearer authorization tokens, and custom secrets).
+- Before any record is committed to SQLite persistent storage, [`scrub_secrets()`](../app/memory/base.py#L33) strips known secret signatures (Google API keys, OpenAI tokens, Bearer authorization tokens, and custom secrets).
 - Database files (`*.db`, `*.sqlite`, `*.sqlite3`) and the `data/` directory are explicitly excluded from Git version control.
 
 ---
@@ -153,7 +153,7 @@ Phase 4 Step 2 introduces a hardened Git isolation layer to guarantee that futur
 The LLM must never receive direct or unrestricted access to host operating system commands or Git binaries:
 - **No Arbitrary Shell Invocations**: The system forbids `subprocess.run(user_input)`, `os.system(user_input)`, `eval()`, `exec()`, or `shell=True`.
 - **No Raw Git Interfaces**: The application exposes no `run_git()`, `raw_git()`, or command string execution methods.
-- **Strictly Typed Abstraction**: All Git operations are mediated by [`GitManager`](file:///d:/Kris%20AI/app/git/manager.py), which uses Python API calls (`git.Repo`) with strictly validated parameters.
+- **Strictly Typed Abstraction**: All Git operations are mediated by [`GitManager`](../app/git/manager.py), which uses Python API calls (`git.Repo`) with strictly validated parameters.
 
 ### B. Git Argument Injection & Branch Sanitization
 Attackers or malicious task descriptions may attempt command/argument injection:

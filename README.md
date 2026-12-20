@@ -2,13 +2,38 @@
 
 Inspired by the concept of JARVIS, **KRIS AI** is a long-term personal AI assistant engineering project. The objective is to build a reliable, modular, secure, and personalized assistant through deliberate, incremental phases.
 
-This repository implements **Phase 1: Minimal AI Core**, **Phase 2: Real AI Provider & Structured Tool Calling**, **Phase 3: Persistent Memory, Multi-Provider Architecture, Planning, Workspace & Controlled Autonomy**, the **Foundation Hardening Phase**, **Phase 4 Step 1: Controlled Autonomous Developer (Task → Plan → Approval Gate)**, **Phase 4 Step 2: Git Isolation**, **Phase 4 Step 3: Controlled Development Tools**, and **Phase 4 Step 4: Controlled Development Orchestration & Plan Step Association**.
+![KRIS web app](docs/screenshot.jpg)
+
+KRIS runs on your own Windows PC with local models through [Ollama](https://ollama.com), so your chats, notes and
+memory stay on your machine. A cloud model can be used for hard questions, but only after you approve each send.
+
+**What KRIS does today**
+
+- **Chat** in a local web app (ash-black theme, works on a phone too), with streaming answers and a Stop button.
+- **Your day:** reminders, to-dos, notes, lasting memory, a morning briefing and a curated **Daily Digest**
+  (markets, tech, education, research news).
+- **Research Mode:** reads web pages and searches Wikipedia, papers (OpenAlex, arXiv) and PubMed, with numbered
+  citations that are checked in Python; `/research` for multi-step research, `/now` for current news.
+- **Smarter answers:** an answer profile (English, Malayalam or both; level; length), diagrams drawn in the chat,
+  and `/practice` questions.
+- **Voice, fully offline:** Whisper for listening (English and Malayalam), Kokoro (English) and Piper (Malayalam)
+  for speaking, and a hands-free **Live mode** with barge-in.
+- **Optional cloud brain** (`/deep`) through any OpenAI-compatible endpoint, with backup models; nothing is sent
+  without confirmation, and files, notes and memory are never sent.
+- **Use it anywhere:** phone access on home Wi-Fi or through Tailscale, with a password; it can run on a Linux server.
+- **Safety first:** tools are deny-by-default with autonomy levels, web pages and documents are never treated as
+  instructions, and development plans need human approval.
+- **Developer autonomy (Phase 4):** task → plan → human approval → isolated Git worktree → controlled edits →
+  verification → human review. The diagram below shows this workflow.
+
+KRIS is built in small, tested phases (Phase 1 to Phase 12 so far, 900+ automated tests); each step has a report
+in [`docs/`](docs/). Setup for an always-on home PC: [`docs/HOME_SERVER_SETUP.md`](docs/HOME_SERVER_SETUP.md).
 
 ---
 
-## Architecture (Phase 4 Step 4)
+## Architecture: the developer workflow (Phase 4)
 
-``	ext
+```text
                            USER
                              │
                              ▼
@@ -63,7 +88,7 @@ This repository implements **Phase 1: Minimal AI Core**, **Phase 2: Real AI Prov
                     │
                     ▼
               HUMAN REVIEW
-``
+```
 
 ### End-to-End Orchestration & Runtime Boundary
 
@@ -128,7 +153,7 @@ The system strictly enforces a **deny-by-default execution boundary**:
 
 ---
 
-## Current Capabilities (Phase 4 Step 4)
+## Developer workflow capabilities (Phase 4)
 
 - **Controlled Development Orchestration & Plan Step Association (Phase 4 Step 4)**:
   - Dedicated Development Orchestrator (DevelopmentOrchestrator): Central coordination engine advancing approved plans one step at a time in MANUAL_STEP execution mode. The application owns the state machine; the LLM cannot self-authorize steps or invent new tasks.
@@ -484,13 +509,13 @@ Run the entire 367-test suite (completely offline, zero API keys required):
 ---
 
 ## Project Documentation
-- [`docs/ARCHITECTURE.md`](file:///d:/Kris%20AI/docs/ARCHITECTURE.md): Simple analogies and deep technical specifications for every component.
-- [`docs/LEARNING_GUIDE.md`](file:///d:/Kris%20AI/docs/LEARNING_GUIDE.md): Code trace for `/prepare`, `/plan` and `hello`, file-by-file directory guide, and library breakdowns.
-- [`docs/SECURITY.md`](file:///d:/Kris%20AI/docs/SECURITY.md): Autonomy levels, human approval security boundary, Git isolation boundaries, and defensive safeguards.
-- [`docs/PHASE_1_REPORT.md`](file:///d:/Kris%20AI/docs/PHASE_1_REPORT.md): Full Phase 1 audit and milestone completion report.
-- [`docs/PHASE_2_REPORT.md`](file:///d:/Kris%20AI/docs/PHASE_2_REPORT.md): Phase 2 implementation, real provider integration, argument validation, and security audit report.
-- [`docs/PHASE_3_REPORT.md`](file:///d:/Kris%20AI/docs/PHASE_3_REPORT.md): Phase 3 report covering persistent memory, router, local AI, planning, workspace security, verification, and deep interview notes.
-- [`docs/FOUNDATION_HARDENING_REPORT.md`](file:///d:/Kris%20AI/docs/FOUNDATION_HARDENING_REPORT.md): Foundation Hardening milestone report covering runtime persistent memory wiring, disposable task workspaces, containment proofs, and interview notes.
-- [`docs/PHASE_4_STEP_1_REPORT.md`](file:///d:/Kris%20AI/docs/PHASE_4_STEP_1_REPORT.md): Phase 4 Step 1 milestone report covering controlled autonomy, task intake, plan validation, approval manager, and human security boundary.
-- [`docs/PHASE_4_STEP_2_REPORT.md`](file:///d:/Kris%20AI/docs/PHASE_4_STEP_2_REPORT.md): Phase 4 Step 2 milestone report covering Git isolation, safe branch generation, worktree sandboxing, and non-execution invariant.
-- [`docs/PHASE_4_STEP_3_REPORT.md`](file:///d:/Kris%20AI/docs/PHASE_4_STEP_3_REPORT.md): Phase 4 Step 3 milestone report covering controlled development tools, workspace path jailing, non-executing verification, and strict security invariants.
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md): Simple analogies and deep technical specifications for every component.
+- [`docs/LEARNING_GUIDE.md`](docs/LEARNING_GUIDE.md): Code trace for `/prepare`, `/plan` and `hello`, file-by-file directory guide, and library breakdowns.
+- [`docs/SECURITY.md`](docs/SECURITY.md): Autonomy levels, human approval security boundary, Git isolation boundaries, and defensive safeguards.
+- [`docs/PHASE_1_REPORT.md`](docs/PHASE_1_REPORT.md): Full Phase 1 audit and milestone completion report.
+- [`docs/PHASE_2_REPORT.md`](docs/PHASE_2_REPORT.md): Phase 2 implementation, real provider integration, argument validation, and security audit report.
+- [`docs/PHASE_3_REPORT.md`](docs/PHASE_3_REPORT.md): Phase 3 report covering persistent memory, router, local AI, planning, workspace security, verification, and deep interview notes.
+- [`docs/FOUNDATION_HARDENING_REPORT.md`](docs/FOUNDATION_HARDENING_REPORT.md): Foundation Hardening milestone report covering runtime persistent memory wiring, disposable task workspaces, containment proofs, and interview notes.
+- [`docs/PHASE_4_STEP_1_REPORT.md`](docs/PHASE_4_STEP_1_REPORT.md): Phase 4 Step 1 milestone report covering controlled autonomy, task intake, plan validation, approval manager, and human security boundary.
+- [`docs/PHASE_4_STEP_2_REPORT.md`](docs/PHASE_4_STEP_2_REPORT.md): Phase 4 Step 2 milestone report covering Git isolation, safe branch generation, worktree sandboxing, and non-execution invariant.
+- [`docs/PHASE_4_STEP_3_REPORT.md`](docs/PHASE_4_STEP_3_REPORT.md): Phase 4 Step 3 milestone report covering controlled development tools, workspace path jailing, non-executing verification, and strict security invariants.

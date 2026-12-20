@@ -42,29 +42,29 @@ ToolResult (Structured DATA)
 
 ## 1. Files Created
 
-1. [`app/development/__init__.py`](file:///d:/Kris%20AI/app/development/__init__.py): Package initialization exporting `DevelopmentContext`, tools, and domain exceptions.
-2. [`app/development/context.py`](file:///d:/Kris%20AI/app/development/context.py): Active context coordinator managing plan/task bindings, dynamic workspace resolution, path containment, and cross-task access prevention.
-3. [`app/development/tools.py`](file:///d:/Kris%20AI/app/development/tools.py): Implementations of `ReadWorkspaceFileTool`, `ListWorkspaceDirectoryTool`, `WriteWorkspaceFileTool`, and `EditWorkspaceFileTool`.
-4. [`app/development/exceptions.py`](file:///d:/Kris%20AI/app/development/exceptions.py): Domain-specific exception hierarchy for development and path-jail errors.
-5. [`tests/test_development_tools.py`](file:///d:/Kris%20AI/tests/test_development_tools.py): 15 unit and functional tests for the four development tools.
-6. [`tests/test_development_security.py`](file:///d:/Kris%20AI/tests/test_development_security.py): 17 security and penetration tests (traversals, escapes, null bytes, prompt injections, DoS limits).
-7. [`tests/test_development_authorization.py`](file:///d:/Kris%20AI/tests/test_development_authorization.py): 11 authorization tests (approval states, isolation prerequisites, scope task-matching).
-8. [`scripts/verify_phase4_step3.py`](file:///d:/Kris%20AI/scripts/verify_phase4_step3.py): Standalone automated script executing all 6 required manual verification scenarios.
-9. [`docs/PHASE_4_STEP_3_REPORT.md`](file:///d:/Kris%20AI/docs/PHASE_4_STEP_3_REPORT.md): This comprehensive milestone report.
+1. [`app/development/__init__.py`](../app/development/__init__.py): Package initialization exporting `DevelopmentContext`, tools, and domain exceptions.
+2. [`app/development/context.py`](../app/development/context.py): Active context coordinator managing plan/task bindings, dynamic workspace resolution, path containment, and cross-task access prevention.
+3. [`app/development/tools.py`](../app/development/tools.py): Implementations of `ReadWorkspaceFileTool`, `ListWorkspaceDirectoryTool`, `WriteWorkspaceFileTool`, and `EditWorkspaceFileTool`.
+4. [`app/development/exceptions.py`](../app/development/exceptions.py): Domain-specific exception hierarchy for development and path-jail errors.
+5. [`tests/test_development_tools.py`](../tests/test_development_tools.py): 15 unit and functional tests for the four development tools.
+6. [`tests/test_development_security.py`](../tests/test_development_security.py): 17 security and penetration tests (traversals, escapes, null bytes, prompt injections, DoS limits).
+7. [`tests/test_development_authorization.py`](../tests/test_development_authorization.py): 11 authorization tests (approval states, isolation prerequisites, scope task-matching).
+8. [`scripts/verify_phase4_step3.py`](../scripts/verify_phase4_step3.py): Standalone automated script executing all 6 required manual verification scenarios.
+9. [`docs/PHASE_4_STEP_3_REPORT.md`](PHASE_4_STEP_3_REPORT.md): This comprehensive milestone report.
 
 ---
 
 ## 2. Files Modified
 
-1. [`app/security/permissions.py`](file:///d:/Kris%20AI/app/security/permissions.py): Added `task_id` and `plan_id` to `PermissionScope`, and added explicit `allow_workspace_write` checking and task boundary validation to `SecurityPolicy.evaluate()`.
-2. [`app/tools/base.py`](file:///d:/Kris%20AI/app/tools/base.py): Enhanced `ToolResult.fail()` to accept structured `data` dictionaries and updated `BaseTool.execute()` to preserve `ToolResult` returns.
-3. [`app/core/agent.py`](file:///d:/Kris%20AI/app/core/agent.py): Injected `DevelopmentContext`, added active plan management (`set_active_plan`, `get_active_plan`, `clear_active_plan`), and bound isolated workspaces to development upon preparation.
-4. [`app/main.py`](file:///d:/Kris%20AI/app/main.py): Bootstrapped `DevelopmentContext`, registered development tools in `ToolRegistry`, and configured `PermissionScope`.
-5. [`app/interfaces/cli.py`](file:///d:/Kris%20AI/app/interfaces/cli.py): Added `/develop <plan_id>` command to inspect and bind active development plans.
-6. [`README.md`](file:///d:/Kris%20AI/README.md): Updated architecture diagrams, CLI commands, test metrics, and documentation links.
-7. [`docs/ARCHITECTURE.md`](file:///d:/Kris%20AI/docs/ARCHITECTURE.md): Added Section 7 on Controlled Development Tools Architecture, Atomic Writes, and Verification Hooks.
-8. [`docs/SECURITY.md`](file:///d:/Kris%20AI/docs/SECURITY.md): Added Section 7 detailing path jailing, `is_relative_to` containment, symlink/junction defense, `.git` protection, and security invariants.
-9. [`docs/LEARNING_GUIDE.md`](file:///d:/Kris%20AI/docs/LEARNING_GUIDE.md): Added development package file table, step-by-step tool trace, and comprehensive answers to all 10 systems engineering questions.
+1. [`app/security/permissions.py`](../app/security/permissions.py): Added `task_id` and `plan_id` to `PermissionScope`, and added explicit `allow_workspace_write` checking and task boundary validation to `SecurityPolicy.evaluate()`.
+2. [`app/tools/base.py`](../app/tools/base.py): Enhanced `ToolResult.fail()` to accept structured `data` dictionaries and updated `BaseTool.execute()` to preserve `ToolResult` returns.
+3. [`app/core/agent.py`](../app/core/agent.py): Injected `DevelopmentContext`, added active plan management (`set_active_plan`, `get_active_plan`, `clear_active_plan`), and bound isolated workspaces to development upon preparation.
+4. [`app/main.py`](../app/main.py): Bootstrapped `DevelopmentContext`, registered development tools in `ToolRegistry`, and configured `PermissionScope`.
+5. [`app/interfaces/cli.py`](../app/interfaces/cli.py): Added `/develop <plan_id>` command to inspect and bind active development plans.
+6. [`README.md`](../README.md): Updated architecture diagrams, CLI commands, test metrics, and documentation links.
+7. [`docs/ARCHITECTURE.md`](ARCHITECTURE.md): Added Section 7 on Controlled Development Tools Architecture, Atomic Writes, and Verification Hooks.
+8. [`docs/SECURITY.md`](SECURITY.md): Added Section 7 detailing path jailing, `is_relative_to` containment, symlink/junction defense, `.git` protection, and security invariants.
+9. [`docs/LEARNING_GUIDE.md`](LEARNING_GUIDE.md): Added development package file table, step-by-step tool trace, and comprehensive answers to all 10 systems engineering questions.
 
 ---
 
@@ -199,7 +199,7 @@ After file modifications, `_run_verification()` executes lightweight in-process 
 
 ## 13. Security Tests
 
-Covered in [`tests/test_development_security.py`](file:///d:/Kris%20AI/tests/test_development_security.py) (17 tests):
+Covered in [`tests/test_development_security.py`](../tests/test_development_security.py) (17 tests):
 - Traversal via `../../secret`
 - Traversal via `../../../Windows/System32/`
 - Absolute Windows paths (`C:\Users\...`)
@@ -235,7 +235,7 @@ Total tests after Step 3: **367 tests** (366 passed, 1 skipped, 0 failed).
 
 ## 15. Manual Tests
 
-Covered and verified in [`scripts/verify_phase4_step3.py`](file:///d:/Kris%20AI/scripts/verify_phase4_step3.py):
+Covered and verified in [`scripts/verify_phase4_step3.py`](../scripts/verify_phase4_step3.py):
 - **Test 1 (Read)**: Read `README.md` in isolated worktree -> **ALLOWED** (returned data).
 - **Test 2 (Write)**: Write `.kris-test/example.txt` inside worktree -> **ALLOWED** (file created in worktree only; verified main repo remains completely clean).
 - **Test 3 (Main Repo Attack)**: Write to `../README.md` -> **DENIED** (real main repo README remains 100% untouched).

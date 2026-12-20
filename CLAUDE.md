@@ -37,8 +37,7 @@ tested phases. Each phase/step ends with a report in `docs/` and waits for his e
 - **Agreed next order (2026-11-26):** Daily Digest (stock market, tech, education, research news; morning
   schedule; "research item n") → installable app (PWA: manifest, icon, Today tab) → optional Tailscale for
   away-from-home access, Claude summaries, Telegram for public news only. Each starts with a plan for approval.
-- OpenClaw 2026.2.13 is also installed (`~/.openclaw`); its Telegram bot is open to anyone (`dmPolicy=open`,
-  `allowFrom=*`). User was warned; not changed. Don't let KRIS send commands to OpenClaw.
+- OpenClaw is also installed separately on the PC. Keep it separate: don't let KRIS send commands to OpenClaw.
 - Full suite on the Windows venv (2026-11-26): 796 tests OK, 1 skipped (live Gemini), Git tests included.
 - **Phase 8 Step 1 done (2026-11-27): Daily Digest** — `docs/PHASE_8_STEP_1_REPORT.md`.
   - Package `app/digest/`: RSS 2.0 & Atom parser with `<!DOCTYPE`/`<!ENTITY` rejection (`feeds.py`), market fetcher with Yahoo quotes or RSS fallback and mandatory investment advice disclaimers (`market.py`), SQLite snapshot caching in `data/kris_digest.db` (`store.py`), and `DigestOrchestrator` (`orchestrator.py`).

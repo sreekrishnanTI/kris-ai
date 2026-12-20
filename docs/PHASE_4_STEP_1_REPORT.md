@@ -56,7 +56,7 @@ Before implementing Phase 4 Step 1, all core modules and existing abstractions w
 
 A **task** represents the user's requested unit of work.
 
-- **Class**: [`UserTask`](file:///d:/Kris%20AI/app/planning/models.py#L32)
+- **Class**: [`UserTask`](../app/planning/models.py#L32)
 - **Fields**:
   - `id`: Unique task ID generated via UUID (`task_<10_char_uuid>`).
   - `description`: Raw user intent, treated strictly as **untrusted data**.
@@ -74,8 +74,8 @@ A **task** represents the user's requested unit of work.
 
 A **plan** decomposes a high-level task into concrete, ordered engineering steps forming a Directed Acyclic Graph (DAG).
 
-- **Class**: [`Plan`](file:///d:/Kris%20AI/app/planning/models.py#L82)
-- **Step Class**: [`Task`](file:///d:/Kris%20AI/app/planning/models.py#L48)
+- **Class**: [`Plan`](../app/planning/models.py#L82)
+- **Step Class**: [`Task`](../app/planning/models.py#L48)
 - **Properties**:
   - `plan_id`: Unique identifier (`plan_<10_char_uuid>`).
   - `task_id`: Foreign key reference to the parent `UserTask`.
@@ -95,7 +95,7 @@ A **plan** decomposes a high-level task into concrete, ordered engineering steps
 
 ## 5. Plan Validation Engine
 
-Before a plan can be presented to the user or submitted for approval, [`PlanEngine.validate_plan()`](file:///d:/Kris%20AI/app/planning/engine.py#L32) enforces 5 strict structural invariants:
+Before a plan can be presented to the user or submitted for approval, [`PlanEngine.validate_plan()`](../app/planning/engine.py#L32) enforces 5 strict structural invariants:
 
 1. **Non-Empty Goal**: Rejects empty, whitespace-only, or missing task goals.
 2. **Step Count**: Rejects plans containing zero steps.
@@ -108,7 +108,7 @@ Before a plan can be presented to the user or submitted for approval, [`PlanEngi
 
 ## 6. Approval Service (`ApprovalManager`)
 
-The [`ApprovalManager`](file:///d:/Kris%20AI/app/planning/approval.py) coordinates the authorization lifecycle:
+The [`ApprovalManager`](../app/planning/approval.py) coordinates the authorization lifecycle:
 
 - **State Transitions**:
   ```text
@@ -213,26 +213,26 @@ Human Approval Gate (CLI /approve <id>)
 
 ## 9. Files Created
 
-1. [`app/planning/approval.py`](file:///d:/Kris%20AI/app/planning/approval.py): Dedicated approval coordinator and task persistence engine.
-2. [`tests/test_approval_workflow.py`](file:///d:/Kris%20AI/tests/test_approval_workflow.py): 18 unit tests covering task intake, validation, lifecycle states, and persistence recovery.
-3. [`tests/test_approval_security.py`](file:///d:/Kris%20AI/tests/test_approval_security.py): 9 security tests verifying AI self-approval defense, tool non-execution, file non-modification, and prompt injection defense.
-4. [`tests/test_cli_planning.py`](file:///d:/Kris%20AI/tests/test_cli_planning.py): 10 CLI integration tests covering `/plan`, `/plans`, `/approve`, `/reject`, and conversational queries.
-5. [`docs/PHASE_4_STEP_1_REPORT.md`](file:///d:/Kris%20AI/docs/PHASE_4_STEP_1_REPORT.md): This milestone report.
+1. [`app/planning/approval.py`](../app/planning/approval.py): Dedicated approval coordinator and task persistence engine.
+2. [`tests/test_approval_workflow.py`](../tests/test_approval_workflow.py): 18 unit tests covering task intake, validation, lifecycle states, and persistence recovery.
+3. [`tests/test_approval_security.py`](../tests/test_approval_security.py): 9 security tests verifying AI self-approval defense, tool non-execution, file non-modification, and prompt injection defense.
+4. [`tests/test_cli_planning.py`](../tests/test_cli_planning.py): 10 CLI integration tests covering `/plan`, `/plans`, `/approve`, `/reject`, and conversational queries.
+5. [`docs/PHASE_4_STEP_1_REPORT.md`](PHASE_4_STEP_1_REPORT.md): This milestone report.
 
 ---
 
 ## 10. Files Modified
 
-1. [`app/planning/models.py`](file:///d:/Kris%20AI/app/planning/models.py): Added `PlanStatus` enum (`DRAFT`, `READY_FOR_APPROVAL`, `APPROVED`, `REJECTED`, `CANCELLED`, etc.), `UserTask` intake model, and backward-compatible properties.
-2. [`app/planning/engine.py`](file:///d:/Kris%20AI/app/planning/engine.py): Added `validate_plan()` with cycle detection, `generate_plan()`, and initial status handling.
-3. [`app/planning/__init__.py`](file:///d:/Kris%20AI/app/planning/__init__.py): Exported all planning models, engine, and approval manager.
-4. [`app/core/agent.py`](file:///d:/Kris%20AI/app/core/agent.py): Injected `ApprovalManager` and added delegation helper methods.
-5. [`app/main.py`](file:///d:/Kris%20AI/app/main.py): Injected `ApprovalManager` into `Agent` bootstrap wiring.
-6. [`app/interfaces/cli.py`](file:///d:/Kris%20AI/app/interfaces/cli.py): Implemented `/plan`, `/plans`, `/approve`, `/reject` commands and ASCII-safe boxed plan display.
-7. [`README.md`](file:///d:/Kris%20AI/README.md): Updated architecture diagram, capabilities, test count, and documentation links.
-8. [`docs/ARCHITECTURE.md`](file:///d:/Kris%20AI/docs/ARCHITECTURE.md): Added Section 5 detailing Controlled Autonomy architecture.
-9. [`docs/SECURITY.md`](file:///d:/Kris%20AI/docs/SECURITY.md): Added Section 4 detailing Human Approval Security Boundary.
-10. [`docs/LEARNING_GUIDE.md`](file:///d:/Kris%20AI/docs/LEARNING_GUIDE.md): Added execution trace, files table entries, and Part 20 interview notes.
+1. [`app/planning/models.py`](../app/planning/models.py): Added `PlanStatus` enum (`DRAFT`, `READY_FOR_APPROVAL`, `APPROVED`, `REJECTED`, `CANCELLED`, etc.), `UserTask` intake model, and backward-compatible properties.
+2. [`app/planning/engine.py`](../app/planning/engine.py): Added `validate_plan()` with cycle detection, `generate_plan()`, and initial status handling.
+3. [`app/planning/__init__.py`](../app/planning/__init__.py): Exported all planning models, engine, and approval manager.
+4. [`app/core/agent.py`](../app/core/agent.py): Injected `ApprovalManager` and added delegation helper methods.
+5. [`app/main.py`](../app/main.py): Injected `ApprovalManager` into `Agent` bootstrap wiring.
+6. [`app/interfaces/cli.py`](../app/interfaces/cli.py): Implemented `/plan`, `/plans`, `/approve`, `/reject` commands and ASCII-safe boxed plan display.
+7. [`README.md`](../README.md): Updated architecture diagram, capabilities, test count, and documentation links.
+8. [`docs/ARCHITECTURE.md`](ARCHITECTURE.md): Added Section 5 detailing Controlled Autonomy architecture.
+9. [`docs/SECURITY.md`](SECURITY.md): Added Section 4 detailing Human Approval Security Boundary.
+10. [`docs/LEARNING_GUIDE.md`](LEARNING_GUIDE.md): Added execution trace, files table entries, and Part 20 interview notes.
 
 ---
 

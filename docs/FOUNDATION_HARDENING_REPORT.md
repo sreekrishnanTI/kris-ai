@@ -36,33 +36,33 @@ Specifically, this phase delivered:
 
 ## 3. Files Created
 
-1. [`app/memory/tools.py`](file:///d:/Kris%20AI/app/memory/tools.py): First-class memory tools (`SetUserPreferenceTool` [Level 1] and `RecallMemoryTool` [Level 0]).
-2. [`app/workspace/disposable.py`](file:///d:/Kris%20AI/app/workspace/disposable.py): Disposable workspace engine (`DisposableWorkspace`, `DisposableWorkspaceManager`, `WorkspaceLifecycleState`).
-3. [`tests/test_disposable_workspace.py`](file:///d:/Kris%20AI/tests/test_disposable_workspace.py): 15 comprehensive tests covering disposable workspace creation, lifecycle transitions, path jail security, cross-workspace isolation, cleanup containment, and verification.
-4. [`tests/test_runtime_wiring.py`](file:///d:/Kris%20AI/tests/test_runtime_wiring.py): 4 end-to-end integration tests proving persistent memory startup wiring, multi-session persistence across process restarts, and tool-driven memory operations.
-5. [`tests/test_foundation_hardening_security.py`](file:///d:/Kris%20AI/tests/test_foundation_hardening_security.py): 7 security audit tests verifying Level 4 permanent blocks, scope enforcement, cleanup containment, path jail strictness, and secret scrubbing.
-6. [`docs/FOUNDATION_HARDENING_REPORT.md`](file:///d:/Kris%20AI/docs/FOUNDATION_HARDENING_REPORT.md): This comprehensive architectural and security report.
+1. [`app/memory/tools.py`](../app/memory/tools.py): First-class memory tools (`SetUserPreferenceTool` [Level 1] and `RecallMemoryTool` [Level 0]).
+2. [`app/workspace/disposable.py`](../app/workspace/disposable.py): Disposable workspace engine (`DisposableWorkspace`, `DisposableWorkspaceManager`, `WorkspaceLifecycleState`).
+3. [`tests/test_disposable_workspace.py`](../tests/test_disposable_workspace.py): 15 comprehensive tests covering disposable workspace creation, lifecycle transitions, path jail security, cross-workspace isolation, cleanup containment, and verification.
+4. [`tests/test_runtime_wiring.py`](../tests/test_runtime_wiring.py): 4 end-to-end integration tests proving persistent memory startup wiring, multi-session persistence across process restarts, and tool-driven memory operations.
+5. [`tests/test_foundation_hardening_security.py`](../tests/test_foundation_hardening_security.py): 7 security audit tests verifying Level 4 permanent blocks, scope enforcement, cleanup containment, path jail strictness, and secret scrubbing.
+6. [`docs/FOUNDATION_HARDENING_REPORT.md`](FOUNDATION_HARDENING_REPORT.md): This comprehensive architectural and security report.
 
 ---
 
 ## 4. Files Modified
 
-1. [`.gitignore`](file:///d:/Kris%20AI/.gitignore): Added `data/`, `*.db`, `*.sqlite`, `*.sqlite3`, and `.kris/` to prevent committing runtime databases and task sandboxes.
-2. [`app/core/config.py`](file:///d:/Kris%20AI/app/core/config.py): Added `memory_backend: str = "sqlite"` and `memory_db_path: Optional[str] = None` with validation in `Settings` and `load_settings()`.
-3. [`.env.example`](file:///d:/Kris%20AI/.env.example): Added configuration examples for `MEMORY_BACKEND` and `MEMORY_DB_PATH`.
-4. [`app/memory/__init__.py`](file:///d:/Kris%20AI/app/memory/__init__.py): Exported `SetUserPreferenceTool` and `RecallMemoryTool`.
-5. [`app/workspace/__init__.py`](file:///d:/Kris%20AI/app/workspace/__init__.py): Exported `DisposableWorkspace`, `DisposableWorkspaceManager`, and `WorkspaceLifecycleState`.
-6. [`app/planning/models.py`](file:///d:/Kris%20AI/app/planning/models.py): Added optional `workspace_id: Optional[str] = None` to the `Task` dataclass and `to_dict()`.
-7. [`app/planning/engine.py`](file:///d:/Kris%20AI/app/planning/engine.py): Allowed `workspace_id` propagation when deserializing task dictionaries in `PlanEngine`.
-8. [`app/tools/registry.py`](file:///d:/Kris%20AI/app/tools/registry.py): Updated `create_default_registry()` factory to register memory tools when `persistent_memory` is supplied, and workspace tools when `workspace` is supplied.
-9. [`app/core/agent.py`](file:///d:/Kris%20AI/app/core/agent.py): Implemented `build_context()` for dynamic persistent memory retrieval, heuristic user preference detection, conversation turn persistence, and `close()` method.
-10. [`app/providers/mock_provider.py`](file:///d:/Kris%20AI/app/providers/mock_provider.py): Added deterministic awareness of user preferences in system context when answering identity queries.
-11. [`app/main.py`](file:///d:/Kris%20AI/app/main.py): Wired `SQLitePersistentMemory`, `PermissionScope`, and safe database shutdown into `create_agent()` and `main()`.
-12. [`app/memory/persistent.py`](file:///d:/Kris%20AI/app/memory/persistent.py): Improved `find_records()` to match queries against both `content` and `key`.
-13. [`README.md`](file:///d:/Kris%20AI/README.md): Updated architecture ASCII diagram, capabilities, test counts, and documentation references.
-14. [`docs/ARCHITECTURE.md`](file:///d:/Kris%20AI/docs/ARCHITECTURE.md): Added deep technical specifications for Persistent Memory and Disposable Workspace subsystems.
-15. [`docs/SECURITY.md`](file:///d:/Kris%20AI/docs/SECURITY.md): Documented disposable workspace path containment, cleanup safety, and secret scrubbing.
-16. [`docs/LEARNING_GUIDE.md`](file:///d:/Kris%20AI/docs/LEARNING_GUIDE.md): Added step-by-step traces for restart persistence and workspace lifecycles.
+1. [`.gitignore`](../.gitignore): Added `data/`, `*.db`, `*.sqlite`, `*.sqlite3`, and `.kris/` to prevent committing runtime databases and task sandboxes.
+2. [`app/core/config.py`](../app/core/config.py): Added `memory_backend: str = "sqlite"` and `memory_db_path: Optional[str] = None` with validation in `Settings` and `load_settings()`.
+3. [`.env.example`](../.env.example): Added configuration examples for `MEMORY_BACKEND` and `MEMORY_DB_PATH`.
+4. [`app/memory/__init__.py`](../app/memory/__init__.py): Exported `SetUserPreferenceTool` and `RecallMemoryTool`.
+5. [`app/workspace/__init__.py`](../app/workspace/__init__.py): Exported `DisposableWorkspace`, `DisposableWorkspaceManager`, and `WorkspaceLifecycleState`.
+6. [`app/planning/models.py`](../app/planning/models.py): Added optional `workspace_id: Optional[str] = None` to the `Task` dataclass and `to_dict()`.
+7. [`app/planning/engine.py`](../app/planning/engine.py): Allowed `workspace_id` propagation when deserializing task dictionaries in `PlanEngine`.
+8. [`app/tools/registry.py`](../app/tools/registry.py): Updated `create_default_registry()` factory to register memory tools when `persistent_memory` is supplied, and workspace tools when `workspace` is supplied.
+9. [`app/core/agent.py`](../app/core/agent.py): Implemented `build_context()` for dynamic persistent memory retrieval, heuristic user preference detection, conversation turn persistence, and `close()` method.
+10. [`app/providers/mock_provider.py`](../app/providers/mock_provider.py): Added deterministic awareness of user preferences in system context when answering identity queries.
+11. [`app/main.py`](../app/main.py): Wired `SQLitePersistentMemory`, `PermissionScope`, and safe database shutdown into `create_agent()` and `main()`.
+12. [`app/memory/persistent.py`](../app/memory/persistent.py): Improved `find_records()` to match queries against both `content` and `key`.
+13. [`README.md`](../README.md): Updated architecture ASCII diagram, capabilities, test counts, and documentation references.
+14. [`docs/ARCHITECTURE.md`](ARCHITECTURE.md): Added deep technical specifications for Persistent Memory and Disposable Workspace subsystems.
+15. [`docs/SECURITY.md`](SECURITY.md): Documented disposable workspace path containment, cleanup safety, and secret scrubbing.
+16. [`docs/LEARNING_GUIDE.md`](LEARNING_GUIDE.md): Added step-by-step traces for restart persistence and workspace lifecycles.
 
 ---
 

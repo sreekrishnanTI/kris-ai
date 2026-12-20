@@ -86,16 +86,16 @@ User Input ──► Validation ──► Memory ──► Provider ──► To
 
 ## 4. Key Files Summary
 
-- [`app/main.py`](file:///d:/Kris%20AI/app/main.py): Entry point and bootstrap assembler.
-- [`app/interfaces/cli.py`](file:///d:/Kris%20AI/app/interfaces/cli.py): Presentation layer handling terminal I/O, exit triggers, and interrupt safety.
-- [`app/core/agent.py`](file:///d:/Kris%20AI/app/core/agent.py): Core orchestrator with bounded tool loops and input validation.
-- [`app/core/config.py`](file:///d:/Kris%20AI/app/core/config.py): Strongly typed settings with secret redaction in representations.
-- [`app/memory/short_term.py`](file:///d:/Kris%20AI/app/memory/short_term.py): Bounded FIFO conversation buffer using `collections.deque(maxlen=N)`.
-- [`app/providers/base.py`](file:///d:/Kris%20AI/app/providers/base.py): Abstract `AIProvider` contract and immutable `Message` models.
-- [`app/providers/mock_provider.py`](file:///d:/Kris%20AI/app/providers/mock_provider.py): Deterministic offline mock model provider.
-- [`app/tools/base.py`](file:///d:/Kris%20AI/app/tools/base.py): `AutonomyLevel` enum, `BaseTool` contract, and Level 0 tools (`get_current_time`, `get_project_info`).
-- [`app/tools/registry.py`](file:///d:/Kris%20AI/app/tools/registry.py): Central security registry enforcing deny-by-default execution policy.
-- [`scripts/verify_phase1.py`](file:///d:/Kris%20AI/scripts/verify_phase1.py): Automated sanity and subsystem health-check probe.
+- [`app/main.py`](../app/main.py): Entry point and bootstrap assembler.
+- [`app/interfaces/cli.py`](../app/interfaces/cli.py): Presentation layer handling terminal I/O, exit triggers, and interrupt safety.
+- [`app/core/agent.py`](../app/core/agent.py): Core orchestrator with bounded tool loops and input validation.
+- [`app/core/config.py`](../app/core/config.py): Strongly typed settings with secret redaction in representations.
+- [`app/memory/short_term.py`](../app/memory/short_term.py): Bounded FIFO conversation buffer using `collections.deque(maxlen=N)`.
+- [`app/providers/base.py`](../app/providers/base.py): Abstract `AIProvider` contract and immutable `Message` models.
+- [`app/providers/mock_provider.py`](../app/providers/mock_provider.py): Deterministic offline mock model provider.
+- [`app/tools/base.py`](../app/tools/base.py): `AutonomyLevel` enum, `BaseTool` contract, and Level 0 tools (`get_current_time`, `get_project_info`).
+- [`app/tools/registry.py`](../app/tools/registry.py): Central security registry enforcing deny-by-default execution policy.
+- [`scripts/verify_phase1.py`](../scripts/verify_phase1.py): Automated sanity and subsystem health-check probe.
 
 ---
 

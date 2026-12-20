@@ -21,23 +21,23 @@ All Phase 1 functionality, design patterns, and test suites were preserved witho
 ### Files Created
 | File | Role / Purpose |
 |---|---|
-| [`app/providers/gemini_provider.py`](file:///d:/Kris%20AI/app/providers/gemini_provider.py) | Concrete `AIProvider` connecting to Google Gemini REST API (`urllib.request`). Features header-based API key authentication, secret redaction, message role mapping, tool declaration conversion, and error handling. |
-| [`tests/test_gemini.py`](file:///d:/Kris%20AI/tests/test_gemini.py) | Unit and security tests for `GeminiProvider` using mock HTTP responses. Tests text responses, single/multiple tool calls, HTTP 400/401/429/500 errors, timeout handling, secret masking, and optional live integration test. |
-| [`tests/test_phase2_tools_security.py`](file:///d:/Kris%20AI/tests/test_phase2_tools_security.py) | Unit and security tests covering schema-driven argument validation, unexpected argument rejection, wrong type detection, oversized argument payload rejection, duplicate tool requests, privilege escalation attempts, prompt injection resistance, and infinite loop limits. |
-| [`docs/PHASE_2_REPORT.md`](file:///d:/Kris%20AI/docs/PHASE_2_REPORT.md) | Comprehensive engineering and security report for Phase 2. |
+| [`app/providers/gemini_provider.py`](../app/providers/gemini_provider.py) | Concrete `AIProvider` connecting to Google Gemini REST API (`urllib.request`). Features header-based API key authentication, secret redaction, message role mapping, tool declaration conversion, and error handling. |
+| [`tests/test_gemini.py`](../tests/test_gemini.py) | Unit and security tests for `GeminiProvider` using mock HTTP responses. Tests text responses, single/multiple tool calls, HTTP 400/401/429/500 errors, timeout handling, secret masking, and optional live integration test. |
+| [`tests/test_phase2_tools_security.py`](../tests/test_phase2_tools_security.py) | Unit and security tests covering schema-driven argument validation, unexpected argument rejection, wrong type detection, oversized argument payload rejection, duplicate tool requests, privilege escalation attempts, prompt injection resistance, and infinite loop limits. |
+| [`docs/PHASE_2_REPORT.md`](PHASE_2_REPORT.md) | Comprehensive engineering and security report for Phase 2. |
 
 ### Files Modified
 | File | Modification Details |
 |---|---|
-| [`app/providers/base.py`](file:///d:/Kris%20AI/app/providers/base.py) | Added optional `tools: Optional[list[dict[str, Any]]] = None` parameter to `AIProvider.generate_response()`. Added type validation to `ToolCallRequest` verifying `arguments` is a dictionary. |
-| [`app/providers/mock_provider.py`](file:///d:/Kris%20AI/app/providers/mock_provider.py) | Updated `MockProvider.generate_response()` to accept `tools=None` parameter. |
-| [`app/providers/__init__.py`](file:///d:/Kris%20AI/app/providers/__init__.py) | Exported `GeminiProvider`. |
-| [`app/tools/base.py`](file:///d:/Kris%20AI/app/tools/base.py) | Enhanced `BaseTool.validate_input()` to perform schema-driven validation: required argument checks, unexpected argument rejection when `additionalProperties: False`, strict type checking (`string`, `integer`, `boolean`, `number`, `array`, `object`), numeric range constraints, string maxLength, and oversized argument DoS guards. |
-| [`app/core/agent.py`](file:///d:/Kris%20AI/app/core/agent.py) | Updated `Agent.process()` to pass available tool schemas from `ToolRegistry.list_tools()` to the provider. Added backward compatibility fallback for single-argument mock providers. Added duplicate tool request rejection tracking (`round_seen_ids`). |
-| [`app/core/config.py`](file:///d:/Kris%20AI/app/core/config.py) | Updated `load_settings()` to accept `GEMINI_API_KEY` as an alternative environment variable for `AI_API_KEY`. |
-| [`app/main.py`](file:///d:/Kris%20AI/app/main.py) | Updated `create_agent()` bootstrap to instantiate `GeminiProvider` when `settings.ai_provider == "gemini"`. |
-| [`.env.example`](file:///d:/Kris%20AI/.env.example) | Added explicit configuration documentation for Gemini provider and API keys. |
-| [`README.md`](file:///d:/Kris%20AI/README.md) | Updated architecture diagram, capabilities, limitations, and quick start guide for Phase 2. |
+| [`app/providers/base.py`](../app/providers/base.py) | Added optional `tools: Optional[list[dict[str, Any]]] = None` parameter to `AIProvider.generate_response()`. Added type validation to `ToolCallRequest` verifying `arguments` is a dictionary. |
+| [`app/providers/mock_provider.py`](../app/providers/mock_provider.py) | Updated `MockProvider.generate_response()` to accept `tools=None` parameter. |
+| [`app/providers/__init__.py`](../app/providers/__init__.py) | Exported `GeminiProvider`. |
+| [`app/tools/base.py`](../app/tools/base.py) | Enhanced `BaseTool.validate_input()` to perform schema-driven validation: required argument checks, unexpected argument rejection when `additionalProperties: False`, strict type checking (`string`, `integer`, `boolean`, `number`, `array`, `object`), numeric range constraints, string maxLength, and oversized argument DoS guards. |
+| [`app/core/agent.py`](../app/core/agent.py) | Updated `Agent.process()` to pass available tool schemas from `ToolRegistry.list_tools()` to the provider. Added backward compatibility fallback for single-argument mock providers. Added duplicate tool request rejection tracking (`round_seen_ids`). |
+| [`app/core/config.py`](../app/core/config.py) | Updated `load_settings()` to accept `GEMINI_API_KEY` as an alternative environment variable for `AI_API_KEY`. |
+| [`app/main.py`](../app/main.py) | Updated `create_agent()` bootstrap to instantiate `GeminiProvider` when `settings.ai_provider == "gemini"`. |
+| [`.env.example`](../.env.example) | Added explicit configuration documentation for Gemini provider and API keys. |
+| [`README.md`](../README.md) | Updated architecture diagram, capabilities, limitations, and quick start guide for Phase 2. |
 
 ---
 

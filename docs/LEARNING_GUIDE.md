@@ -81,31 +81,31 @@ Here is the exact step-by-step execution path when you introduce yourself and re
 
 | File | Simple Meaning | Main Responsibility |
 | :--- | :--- | :--- |
-| [`app/main.py`](file:///d:/Kris%20AI/app/main.py) | **Bootstrap Coordinator** | Wires Settings, Providers, PersistentMemory, ShortTermMemory, Scope, Registry, and Agent. |
-| [`app/core/agent.py`](file:///d:/Kris%20AI/app/core/agent.py) | **The Manager** | Orchestrates input validation, memory context construction (`build_context`), provider queries, and tool loops. |
-| [`app/core/config.py`](file:///d:/Kris%20AI/app/core/config.py) | **Settings & Rules** | Strongly typed dataclass loading `.env`, configuring memory backend and paths, and redacting keys. |
-| [`app/memory/base.py`](file:///d:/Kris%20AI/app/memory/base.py) | **Memory Contract** | Abstract base class `BasePersistentMemory`, `MemoryRecord`, and regex `scrub_secrets()`. |
-| [`app/memory/persistent.py`](file:///d:/Kris%20AI/app/memory/persistent.py) | **Durable Storage** | Concrete SQLite implementation with indexed categories, keyword search, and schema migrations. |
-| [`app/memory/short_term.py`](file:///d:/Kris%20AI/app/memory/short_term.py) | **Active Conversation Window** | Bounded FIFO memory buffer retaining recent dialogue turns ($O(1)$ deque). |
-| [`app/memory/tools.py`](file:///d:/Kris%20AI/app/memory/tools.py) | **Memory Tools** | Safe `SetUserPreferenceTool` (Level 1) and `RecallMemoryTool` (Level 0). |
-| [`app/planning/models.py`](file:///d:/Kris%20AI/app/planning/models.py) | **Planning Entities** | Domain models: `UserTask`, `Plan`, `Task` steps, and `PlanStatus` lifecycle states. |
-| [`app/planning/engine.py`](file:///d:/Kris%20AI/app/planning/engine.py) | **DAG Validator & Planner** | Generates 6-step engineering DAGs and performs DFS cycle detection. |
-| [`app/planning/approval.py`](file:///d:/Kris%20AI/app/planning/approval.py) | **Human Gatekeeper** | Manages human approval, rejects AI self-approval, and durably persists plans. |
-| [`app/interfaces/cli.py`](file:///d:/Kris%20AI/app/interfaces/cli.py) | **Terminal Presentation** | Thin CLI presentation layer parsing `/plan`, `/plans`, `/approve`, `/reject`, `/prepare`, `/isolation`. |
-| [`app/git/__init__.py`](file:///d:/Kris%20AI/app/git/__init__.py) | **Git Module Package** | Exports `GitManager`, `GitIsolationManager`, `GitIsolationContext`, and Git domain exceptions. |
-| [`app/git/manager.py`](file:///d:/Kris%20AI/app/git/manager.py) | **Git Abstraction** | Strictly typed wrapper around `git.Repo` enforcing status checks, branch sanitization, and worktrees. |
-| [`app/git/isolation.py`](file:///d:/Kris%20AI/app/git/isolation.py) | **Isolation Coordinator** | Connects approved plans to branches and disposable worktrees with transactional rollback. |
-| [`app/git/models.py`](file:///d:/Kris%20AI/app/git/models.py) | **Git Domain Models** | `GitIsolationContext`, `GitRepositoryStatus`, and `IsolationStatus` lifecycle enums. |
-| [`app/git/exceptions.py`](file:///d:/Kris%20AI/app/git/exceptions.py) | **Git Error Hierarchy** | Domain exceptions (`GitIsolationError`, `RepositoryDirtyError`, `BranchExistsError`, etc.). |
-| [`app/workspace/disposable.py`](file:///d:/Kris%20AI/app/workspace/disposable.py) | **Disposable Sandboxes** | Isolated task workspaces with lifecycle tracking, path containment, and safe cleanup. |
-| [`app/workspace/manager.py`](file:///d:/Kris%20AI/app/workspace/manager.py) | **Path Jail Guard** | Resolves canonical paths, enforces containment, and prevents directory traversal attacks. |
-| [`app/development/__init__.py`](file:///d:/Kris%20AI/app/development/__init__.py) | **Development Package** | Exports `DevelopmentContext`, development tools, and development domain exceptions. |
-| [`app/development/context.py`](file:///d:/Kris%20AI/app/development/context.py) | **Active Context Manager** | Binds active plan/task to worktree, resolves paths, prevents cross-task access, protects .git and root. |
-| [`app/development/tools.py`](file:///d:/Kris%20AI/app/development/tools.py) | **Controlled Dev Tools** | `ReadWorkspaceFileTool`, `ListWorkspaceDirectoryTool`, `WriteWorkspaceFileTool`, `EditWorkspaceFileTool`. |
-| [`app/development/exceptions.py`](file:///d:/Kris%20AI/app/development/exceptions.py) | **Development Errors** | Domain errors: `CrossTaskAccessError`, `GitMetadataAccessError`, `EditConflictError`, `FileLimitExceededError`. |
-| [`app/verification/verifiers.py`](file:///d:/Kris%20AI/app/verification/verifiers.py) | **AST & File Inspector** | Verifies Python AST syntax, JSON formatting, and file integrity without executing code. |
-| [`app/security/permissions.py`](file:///d:/Kris%20AI/app/security/permissions.py) | **Autonomy Scope** | Evaluates tool requests against whitelists, autonomy caps, and project boundaries. |
-| [`app/tools/registry.py`](file:///d:/Kris%20AI/app/tools/registry.py) | **Tool Registry** | Deny-by-default execution registry managing tool schemas and policy enforcement. |
+| [`app/main.py`](../app/main.py) | **Bootstrap Coordinator** | Wires Settings, Providers, PersistentMemory, ShortTermMemory, Scope, Registry, and Agent. |
+| [`app/core/agent.py`](../app/core/agent.py) | **The Manager** | Orchestrates input validation, memory context construction (`build_context`), provider queries, and tool loops. |
+| [`app/core/config.py`](../app/core/config.py) | **Settings & Rules** | Strongly typed dataclass loading `.env`, configuring memory backend and paths, and redacting keys. |
+| [`app/memory/base.py`](../app/memory/base.py) | **Memory Contract** | Abstract base class `BasePersistentMemory`, `MemoryRecord`, and regex `scrub_secrets()`. |
+| [`app/memory/persistent.py`](../app/memory/persistent.py) | **Durable Storage** | Concrete SQLite implementation with indexed categories, keyword search, and schema migrations. |
+| [`app/memory/short_term.py`](../app/memory/short_term.py) | **Active Conversation Window** | Bounded FIFO memory buffer retaining recent dialogue turns ($O(1)$ deque). |
+| [`app/memory/tools.py`](../app/memory/tools.py) | **Memory Tools** | Safe `SetUserPreferenceTool` (Level 1) and `RecallMemoryTool` (Level 0). |
+| [`app/planning/models.py`](../app/planning/models.py) | **Planning Entities** | Domain models: `UserTask`, `Plan`, `Task` steps, and `PlanStatus` lifecycle states. |
+| [`app/planning/engine.py`](../app/planning/engine.py) | **DAG Validator & Planner** | Generates 6-step engineering DAGs and performs DFS cycle detection. |
+| [`app/planning/approval.py`](../app/planning/approval.py) | **Human Gatekeeper** | Manages human approval, rejects AI self-approval, and durably persists plans. |
+| [`app/interfaces/cli.py`](../app/interfaces/cli.py) | **Terminal Presentation** | Thin CLI presentation layer parsing `/plan`, `/plans`, `/approve`, `/reject`, `/prepare`, `/isolation`. |
+| [`app/git/__init__.py`](../app/git/__init__.py) | **Git Module Package** | Exports `GitManager`, `GitIsolationManager`, `GitIsolationContext`, and Git domain exceptions. |
+| [`app/git/manager.py`](../app/git/manager.py) | **Git Abstraction** | Strictly typed wrapper around `git.Repo` enforcing status checks, branch sanitization, and worktrees. |
+| [`app/git/isolation.py`](../app/git/isolation.py) | **Isolation Coordinator** | Connects approved plans to branches and disposable worktrees with transactional rollback. |
+| [`app/git/models.py`](../app/git/models.py) | **Git Domain Models** | `GitIsolationContext`, `GitRepositoryStatus`, and `IsolationStatus` lifecycle enums. |
+| [`app/git/exceptions.py`](../app/git/exceptions.py) | **Git Error Hierarchy** | Domain exceptions (`GitIsolationError`, `RepositoryDirtyError`, `BranchExistsError`, etc.). |
+| [`app/workspace/disposable.py`](../app/workspace/disposable.py) | **Disposable Sandboxes** | Isolated task workspaces with lifecycle tracking, path containment, and safe cleanup. |
+| [`app/workspace/manager.py`](../app/workspace/manager.py) | **Path Jail Guard** | Resolves canonical paths, enforces containment, and prevents directory traversal attacks. |
+| [`app/development/__init__.py`](../app/development/__init__.py) | **Development Package** | Exports `DevelopmentContext`, development tools, and development domain exceptions. |
+| [`app/development/context.py`](../app/development/context.py) | **Active Context Manager** | Binds active plan/task to worktree, resolves paths, prevents cross-task access, protects .git and root. |
+| [`app/development/tools.py`](../app/development/tools.py) | **Controlled Dev Tools** | `ReadWorkspaceFileTool`, `ListWorkspaceDirectoryTool`, `WriteWorkspaceFileTool`, `EditWorkspaceFileTool`. |
+| [`app/development/exceptions.py`](../app/development/exceptions.py) | **Development Errors** | Domain errors: `CrossTaskAccessError`, `GitMetadataAccessError`, `EditConflictError`, `FileLimitExceededError`. |
+| [`app/verification/verifiers.py`](../app/verification/verifiers.py) | **AST & File Inspector** | Verifies Python AST syntax, JSON formatting, and file integrity without executing code. |
+| [`app/security/permissions.py`](../app/security/permissions.py) | **Autonomy Scope** | Evaluates tool requests against whitelists, autonomy caps, and project boundaries. |
+| [`app/tools/registry.py`](../app/tools/registry.py) | **Tool Registry** | Deny-by-default execution registry managing tool schemas and policy enforcement. |
 
 ---
 
@@ -120,13 +120,13 @@ KRIS AI maintains strict minimalism: standard library only + `python-dotenv` + `
   - *Why*: Powers `SQLitePersistentMemory` for zero-configuration, embedded, durable local storage of conversations and plans.
   - *Benefit*: High-speed, transactional, file-based persistence without running a separate database server daemon.
 - **`re`**:
-  - *Why*: Secret scrubbing in [`app/memory/base.py`](file:///d:/Kris%20AI/app/memory/base.py), prohibited approver tokenization, and branch name validation regex.
+  - *Why*: Secret scrubbing in [`app/memory/base.py`](../app/memory/base.py), prohibited approver tokenization, and branch name validation regex.
   - *Benefit*: Robust regex pattern matching for API keys, tokens, and conversational intent phrases.
 - **`shutil` & `pathlib.Path`**:
   - *Why*: Manages directories, creates isolated workspaces, and resolves canonical paths.
   - *Benefit*: Platform-independent directory tree deletion (`rmtree`) and traversal containment checks (`resolve()`, `is_relative_to()`).
 - **`ast` (`ast.parse`)**:
-  - *Why*: Powers `PythonSyntaxVerifier` in [`app/verification/verifiers.py`](file:///d:/Kris%20AI/app/verification/verifiers.py).
+  - *Why*: Powers `PythonSyntaxVerifier` in [`app/verification/verifiers.py`](../app/verification/verifiers.py).
   - *Benefit*: Inspects Python code for syntax correctness by compiling the Abstract Syntax Tree without executing a single byte of code.
 - **`dataclasses` (`@dataclass(frozen=True)`)**:
   - *Why*: Creates immutable domain containers (`Message`, `MemoryRecord`, `ProviderResponse`, `ToolResult`, `GitIsolationContext`).
