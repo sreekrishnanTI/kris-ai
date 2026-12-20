@@ -178,7 +178,8 @@ class TestLiveServiceAndContext(unittest.TestCase):
         last_msgs = self.local.calls[-1]["messages"]
         self.assertIsNone(self.local.calls[-1]["tools"])
         self.assertEqual(last_msgs[0].role, MessageRole.SYSTEM)
-        self.assertEqual(last_msgs[0].content, LIVE_SYSTEM_PROMPT)
+        self.assertTrue(last_msgs[0].content.startswith(LIVE_SYSTEM_PROMPT))
+        self.assertIn("The user just spoke English; reply in that language.", last_msgs[0].content)
         contents = [m.content for m in last_msgs[1:]]
         # Only last 2 turns (Q2, A2, Q3, A3) + new Q4
         self.assertEqual(len(contents), 5)

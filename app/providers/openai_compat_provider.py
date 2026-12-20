@@ -34,6 +34,7 @@ logger = get_logger("provider.openai_compat")
 DEFAULT_TIMEOUT_SECONDS = 60.0
 DEFAULT_RETRY_BACKOFF_SECONDS = 0.5
 MAX_FALLBACK_MODELS = 3
+MAX_STREAM_TOTAL_SECONDS = 600.0  # hard cap for one streamed answer, keep-alives included
 _LOCAL_HTTP_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 _ALLOWED_ROLES = frozenset({MessageRole.SYSTEM, MessageRole.USER, MessageRole.ASSISTANT})
 
@@ -236,7 +237,7 @@ class OpenAICompatibleProvider(AIProvider):
                                     if getattr(exc, "stops_stream", False):
                                         raise
                             return parsed, emitted_flag[0]
-                        return self._read_sse_stream(resp, target_model, emitted_flag), emitted_flag[0]
+                        return self._read_sse_stream(resp, target_model, emitted_flag, stop_check), emitted_flag[0]
                     raw_bytes = resp.read()
                     raw_json = json.loads(raw_bytes.decode("utf-8"))
                     return self._parse_response(raw_json, model_name=target_model), False
@@ -409,14 +410,38 @@ class OpenAICompatibleProvider(AIProvider):
         resp: Any,
         model_name: Optional[str] = None,
         emitted_flag: Optional[list[bool]] = None,
+        stop_check: Optional[Callable[[], None]] = None,
     ) -> ProviderResponse:
-        """Read Server-Sent Events ('data: ...' lines ending with '[DONE]')."""
+        """Read Server-Sent Events ('data: ...' lines ending with '[DONE]').
+
+        Routers such as OmniRoute send keep-alive chunks while the upstream model is busy,
+        so the socket timeout alone never fires. Two clocks guard against a stream that
+        never ends: no real text within self.timeout seconds (retryable, so fallback models
+        can answer), and an overall cap of MAX_STREAM_TOTAL_SECONDS. Stop is checked on
+        every line, keep-alives included.
+        """
         target_model = model_name or self.model
         pieces: list[str] = []
         finish_reason = "stop"
         usage: Optional[dict[str, int]] = None
+        started = time.monotonic()
+
+        def _stream_timeout(limit: float, what: str) -> ProviderTimeoutError:
+            exc = ProviderTimeoutError(
+                f"Cloud provider {what} after {limit:g}s.",
+                timeout=limit,
+            )
+            setattr(exc, "_emitted_any", bool(emitted_flag[0]) if emitted_flag else bool(pieces))
+            return exc
 
         for raw_line in resp:
+            if stop_check is not None:
+                stop_check()
+            elapsed = time.monotonic() - started
+            if not pieces and elapsed > self.timeout:
+                raise _stream_timeout(self.timeout, "sent no text (only keep-alives)")
+            if elapsed > MAX_STREAM_TOTAL_SECONDS:
+                raise _stream_timeout(MAX_STREAM_TOTAL_SECONDS, "stream did not finish")
             line = raw_line.decode("utf-8", errors="replace").strip()
             if not line or line.startswith(":"):
                 continue

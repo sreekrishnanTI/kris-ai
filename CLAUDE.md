@@ -86,6 +86,13 @@ tested phases. Each phase/step ends with a report in `docs/` and waits for his e
   - `/now <topic>` via new `search_news` (`LEVEL_0`, `returns_untrusted_content=True`, Google News RSS + publisher split) and `ResearchOrchestrator.run_now` (news/+web only, date & forecast rules, citations).
   - `/practice <topic>` (`app/practice.py`): 3 local-chat-model scenario questions returning structured `"practice": [...]` in web chat and questions + `"Answers:"` in CLI.
   - Full suite on Windows venv: 917 tests OK, 1 skipped (live Gemini).
+- **Fixes (2026-12-16, Claude):** cloud streams that only send keep-alives now time out after
+  KRIS_CLOUD_TIMEOUT with no text (then fall back) and are capped at 10 min; Stop is checked on every SSE line
+  (this hang had blocked Live and chat via the shared agent lock). Broken kris-visual JSON: two narrow typo repairs,
+  otherwise a short "diagram skipped" note instead of raw JSON.
+- **Phase 11 Step 2 done (2026-12-16): Malayalam voice** — `docs/PHASE_11_STEP_2_REPORT.md`.
+  - Offline Piper ONNX Malayalam TTS (`app/personal/malayalam_tts.py`) routed per sentence on `U+0D00–U+0D7F` without Kokoro fallback, Whisper `KRIS_VOICE_LANGUAGE=en,ml` detection + `/api/voice` `"language"`, `"malayalam_voice"` status flags, and Live reply-language steering overriding only `"both"` in Live.
+  - Full suite on Windows venv: 936 tests OK, 1 skipped (live Gemini).
 
 ## Longer roadmap (agreed in chat, not started)
 Research Mode steps 3–7 → Claude API as optional "cloud brain" (`/deep`, ask before sending, never train on its

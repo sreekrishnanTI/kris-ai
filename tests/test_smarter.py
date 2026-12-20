@@ -272,7 +272,7 @@ class TestAnswerProfile(unittest.TestCase):
         self.assertNotIn("real-world examples", cloud_sys)
         self.assertIn("kris-visual", cloud_sys)
 
-        # 4. Live mode: keeps 1-3 spoken sentences rule, NO interests, NO visuals
+        # 4. Live mode: keeps 1-3 spoken sentences rule, overrides 'both' language to spoken turn language, NO interests/visuals
         live_store = LiveStore(":memory:")
         live_local = RecordingProvider("Hello!")
         live_svc = LiveService(live_store, live_local, personal_store=self.pstore)
@@ -281,7 +281,8 @@ class TestAnswerProfile(unittest.TestCase):
         live_sys = live_local.calls[-1][0][0].content
         self.assertTrue(live_sys.startswith(LIVE_SYSTEM_PROMPT))
         self.assertIn("1 to 3 short sentences", live_sys)
-        self.assertIn("Malayalam", live_sys)
+        self.assertIn("The user just spoke English; reply in that language.", live_sys)
+        self.assertNotIn("keeping English technical terms", live_sys)
         self.assertIn("beginner", live_sys)
         self.assertNotIn("video editing", live_sys)
         self.assertNotIn("secret hobby xyz", live_sys)
@@ -349,10 +350,33 @@ class TestVisualBlocks(unittest.TestCase):
             if sample["type"] == "compare":
                 self.assertLessEqual(len(blocks[0]["rows"][0][1]), 80)
 
+    def test_common_model_typos_are_repaired_but_still_validated(self) -> None:
+        # Extra "[" opening a row (seen live from gemini, Malayalam table) + a trailing comma
+        raw = (
+            '{"type": "compare", "title": "ഹീറ്റ് പമ്പ് vs ഗ്യാസ് ബോയിലർ", '
+            '"columns": ["സവിശേഷത", "ഹീറ്റ് പമ്പ്", "ഗ്യാസ് ബോയിലർ"], '
+            '"rows": [["പ്രവർത്തനം", "ചൂട് വലിച്ചെടുക്കുന്നു", "വാതകം കത്തിക്കുന്നു"], '
+            '[["ഊർജ്ജം", "വൈദ്യുതി", "ഗ്യാസ്"],]}'
+        )
+        out = validate_visuals(f"Intro\n```kris-visual\n{raw}\n```\nAfter")
+        blocks = self._extract_visual(out)
+        self.assertEqual(len(blocks), 1)
+        self.assertEqual(blocks[0]["rows"][1], ["ഊർജ്ജം", "വൈദ്യുതി", "ഗ്യാസ്"])
+        self.assertIn("Intro", out)
+        self.assertIn("After", out)
+
+        # A repaired block must still pass the strict checks (NaN stays refused)
+        nan_raw = '{"type": "bars", "title": "T", "bars": [{"label": "a", "value": NaN},]}'
+        nan_out = validate_visuals(f"```kris-visual\n{nan_raw}\n```")
+        self.assertNotIn("```kris-visual", nan_out)
+
     def test_invalid_bad_json_caps_non_finite_and_max_two(self) -> None:
         # Bad JSON -> plain text, no kris-visual fence
         bad_json = validate_visuals("Here:\n```kris-visual\n{not json\n```")
         self.assertNotIn("```kris-visual", bad_json)
+        # Unreadable data shows a short note, never raw JSON
+        self.assertIn("A diagram was skipped", bad_json)
+        self.assertNotIn("{not json", bad_json)
 
         # Unknown type -> plain text
         unknown = validate_visuals('```kris-visual\n{"type": "pie", "title": "Share"}\n```')
@@ -364,7 +388,8 @@ class TestVisualBlocks(unittest.TestCase):
         )
         self.assertNotIn("```kris-visual", nan_out)
         self.assertNotIn("```", nan_out)
-        self.assertIn("Bad", nan_out)
+        self.assertIn("A diagram was skipped", nan_out)
+        self.assertNotIn("NaN", nan_out)
 
         # Too big / out of range -> plain text
         too_many_steps = {

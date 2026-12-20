@@ -51,9 +51,10 @@ def to_wav(samples: Any, rate: int) -> bytes:
 class VoiceSynth:
     """Loads Kokoro on first use; one sentence is synthesised at a time."""
 
-    def __init__(self, model_path: Path, voices_path: Path) -> None:
+    def __init__(self, model_path: Path, voices_path: Path, malayalam: Optional[Any] = None) -> None:
         self.model_path = Path(model_path)
         self.voices_path = Path(voices_path)
+        self.malayalam: Optional[Any] = malayalam
         self._engine: Any = None
         self._lock = threading.Lock()
 
@@ -68,9 +69,17 @@ class VoiceSynth:
             import kokoro_onnx  # noqa: F401
         except ImportError:
             return None
-        return cls(model, voices)
+        from app.personal.malayalam_tts import MalayalamVoice
+
+        return cls(model, voices, malayalam=MalayalamVoice.from_env(data_dir))
 
     def speak(self, text: str, voice: str = "female") -> bytes:
+        from app.personal.malayalam_tts import has_malayalam
+
+        if has_malayalam(text):
+            if self.malayalam is not None:
+                return self.malayalam.speak(text)
+            raise TTSError("No Malayalam voice installed")
         if voice not in VOICES:
             raise TTSError("Unknown voice.")
         clean = clean_for_speech(text)[:MAX_SPEAK_CHARS]

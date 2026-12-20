@@ -134,6 +134,20 @@ def _start_fake_cloud_server() -> tuple[ThreadingHTTPServer, str, _FakeCloudStat
                     pass
                 return
 
+            if mode == "sse_keepalive_forever":
+                # OmniRoute-style keep-alive chunks while the upstream model never answers (bounded at ~5 s)
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                keep = {"id": "chatcmpl-keepalive", "object": "chat.completion.chunk", "model": "keepalive", "choices": []}
+                try:
+                    for _ in range(25):
+                        self.wfile.write(f"data: {json.dumps(keep)}\n\n".encode("utf-8"))
+                        self.wfile.flush()
+                        time.sleep(0.2)
+                except OSError:
+                    pass
+                return
             if mode == "sse_error_before_text":
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
@@ -862,6 +876,35 @@ class TestCloudFallbackModels(unittest.TestCase):
         self.state.model_rules["gemini/gemini-2.5-pro"] = "leak_key"
         with self.assertRaises(InvalidRequestError):
             self.provider.generate_response([Message(role=MessageRole.USER, content="Hi")])
+        self.assertEqual(len(self.state.requests), 1)
+
+    def test_keepalive_only_stream_times_out_and_falls_back(self) -> None:
+        # Keep-alives reset the socket timeout, so without the no-text deadline this hung forever.
+        self.state.model_rules["gemini/gemini-2.5-pro"] = "sse_keepalive_forever"
+        self.state.model_rules["gemini/gemini-3.1-flash-lite"] = "sse"
+        seen: list[str] = []
+        self.provider.on_token = seen.append
+        started = time.monotonic()
+        # No time.sleep patch: the fake server's keep-alive pacing needs real sleeps.
+        resp = self.provider.generate_response([Message(role=MessageRole.USER, content="Hi")])
+        self.assertLess(time.monotonic() - started, 4.0)  # provider timeout is 1 s
+        self.assertEqual(resp.model, "gemini/gemini-3.1-flash-lite")
+        self.assertTrue(seen)
+        # A timeout skips the same-model retry: main model once, then the first fallback.
+        self.assertEqual(len(self.state.requests), 2)
+
+    def test_stop_works_while_only_keepalives_arrive(self) -> None:
+        from app.web.server import _StopCheckProvider, _StopRequested
+
+        self.state.model_rules["gemini/gemini-2.5-pro"] = "sse_keepalive_forever"
+        self.provider.on_token = lambda _piece: None
+        stop_event = threading.Event()
+        threading.Timer(0.4, stop_event.set).start()
+        wrapper = _StopCheckProvider(self.provider, stop_event, _StopRequested)
+        started = time.monotonic()
+        with self.assertRaises(_StopRequested):
+            wrapper.generate_response([Message(role=MessageRole.USER, content="Hi")])
+        self.assertLess(time.monotonic() - started, 0.9)  # before the 1 s no-text deadline
         self.assertEqual(len(self.state.requests), 1)
 
     def test_router_blocked_model_401_goes_straight_to_fallback(self) -> None:

@@ -79,14 +79,17 @@ def main() -> None:
     from app.web.server import KrisWebApp, create_server
 
     agent = create_agent()
+    from app.personal.malayalam_tts import MalayalamVoice
     from app.personal.speech import SpeechRecognizer
     from app.personal.tts import VoiceSynth
 
     data_dir = getattr(agent, "data_dir", None) or (
         agent.uploads_dir.parent if agent.uploads_dir else resolve_data_dir()
     )
+    tts = VoiceSynth.from_env(data_dir)
+    malayalam_tts = getattr(tts, "malayalam", None) or MalayalamVoice.from_env(data_dir)
     app = KrisWebApp(agent=agent, store=agent.personal_store, uploads_dir=agent.uploads_dir,
-                     speech=SpeechRecognizer.from_env(data_dir), tts=VoiceSynth.from_env(data_dir))
+                     speech=SpeechRecognizer.from_env(data_dir), tts=tts, malayalam_tts=malayalam_tts)
 
     def on_due(reminder) -> None:
         app.push_notification(reminder)

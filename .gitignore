@@ -13,6 +13,7 @@ data/
 
 # Managed Workspaces & Temporary Artifacts
 .kris/
+workspaces/
 
 # Python Bytecode & Cache
 __pycache__/

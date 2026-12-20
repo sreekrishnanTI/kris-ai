@@ -89,7 +89,7 @@ class TestVoiceEndpoint(WebTestBase):
         self.app.speech = FakeSpeech()
         self.assertTrue(self.request("GET", "/api/today")[1]["voice"])
         status, body = self.post_audio(wav_bytes())
-        self.assertEqual((status, body), (200, {"ok": True, "text": "remind me to call mom at 6 pm"}))
+        self.assertEqual((status, body), (200, {"ok": True, "text": "remind me to call mom at 6 pm", "language": "en"}))
         self.assertFalse(self.post_audio(wav_bytes(channels=2))[1]["ok"])
         self.assertEqual(self.post_audio(wav_bytes(), content_type="application/json")[0], 415)
         self.app.speech.text = ""

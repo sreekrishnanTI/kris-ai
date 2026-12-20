@@ -13,6 +13,7 @@ from typing import Any, Callable, Optional
 from app.core.logging import get_logger
 from app.live.store import LiveSession, LiveStore, LiveTurn, VALID_SOURCES
 from app.memory.base import scrub_secrets
+from app.personal.malayalam_tts import has_malayalam
 from app.profile import load_profile, profile_instruction
 from app.providers.base import AIProvider, Message, MessageRole, ProviderError
 from app.research.orchestrator import research_provider
@@ -206,6 +207,21 @@ class _MemorySessionStore:
         pass
 
 
+def resolve_live_reply_language(text: str, source: str, voice_language: Optional[str] = None) -> str:
+    """Resolve spoken reply language ('English' or 'Malayalam').
+
+    Client-supplied language is trusted on voice turns only when explicitly 'en' or 'ml';
+    any other value is ignored and Malayalam-script detection is used instead.
+    """
+    if source == "voice" and isinstance(voice_language, str):
+        norm = voice_language.strip().lower()
+        if norm == "ml":
+            return "Malayalam"
+        if norm == "en":
+            return "English"
+    return "Malayalam" if has_malayalam(text) else "English"
+
+
 class LiveService:
     """Coordinates live spoken sessions across local Ollama and optional consented cloud brain."""
 
@@ -233,7 +249,13 @@ class LiveService:
     def cloud_available(self) -> bool:
         return self.cloud_service is not None and getattr(self.cloud_service, "provider", None) is not None
 
-    def config_summary(self, *, voice_in: bool = False, voice_out: bool = False) -> dict[str, Any]:
+    def config_summary(
+        self,
+        *,
+        voice_in: bool = False,
+        voice_out: bool = False,
+        malayalam_voice: bool = False,
+    ) -> dict[str, Any]:
         brains = ["local"]
         cloud_label = ""
         cloud_model = ""
@@ -250,6 +272,7 @@ class LiveService:
             "cloud_fallback_models": cloud_fallbacks,
             "voice_in": bool(voice_in),
             "voice_out": bool(voice_out),
+            "malayalam_voice": bool(malayalam_voice),
             "history_turns": self.history_turns,
         }
 
@@ -280,19 +303,30 @@ class LiveService:
             "model": session.model,
         }
 
-    def build_messages(self, session: LiveSession, user_text: str) -> list[Message]:
+    def build_messages(
+        self,
+        session: LiveSession,
+        user_text: str,
+        *,
+        reply_language: Optional[str] = None,
+    ) -> list[Message]:
         """Construct isolated spoken-style messages using only this live session's last N turns."""
-        system_prompt = LIVE_SYSTEM_PROMPT
+        effective_lang = reply_language or ("Malayalam" if has_malayalam(user_text) else "English")
+        parts: list[str] = [LIVE_SYSTEM_PROMPT]
         if self.personal_store is not None:
             prof = load_profile(self.personal_store)
-            # Live mode keeps 1-3 spoken sentences rule and never includes personal interests or visuals.
+            # In Live, override ONLY language when profile is "both"; keep level and length.
+            if prof.get("language") == "both":
+                prof = {**prof, "language": "ml" if effective_lang == "Malayalam" else "en"}
             prof_note = profile_instruction(
                 prof,
                 include_interests=False,
                 include_scenarios=False,
                 spoken=True,
             )
-            system_prompt = f"{LIVE_SYSTEM_PROMPT}\n\n{prof_note}"
+            parts.append(prof_note)
+        parts.append(f"The user just spoke {effective_lang}; reply in that language.")
+        system_prompt = "\n\n".join(parts)
         msgs: list[Message] = [Message(role=MessageRole.SYSTEM, content=system_prompt)]
         if self.history_turns > 0 and session.turns:
             recent = session.turns[-(2 * self.history_turns):]
@@ -310,6 +344,7 @@ class LiveService:
         on_token: Optional[Callable[[str], None]] = None,
         on_sentence: Optional[Callable[[str], None]] = None,
         provider_wrapper: Optional[Callable[[Any], Any]] = None,
+        language: Optional[str] = None,
     ) -> tuple[str, int]:
         """Execute one live turn, streaming tokens and completed sentences.
 
@@ -340,7 +375,8 @@ class LiveService:
             base_provider = _prepare_live_provider(self.local_provider)
             custom_secrets = None
 
-        messages = self.build_messages(session, cleaned)
+        reply_lang = resolve_live_reply_language(cleaned, source, language)
+        messages = self.build_messages(session, cleaned, reply_language=reply_lang)
         chars_sent = sum(len(m.content) for m in messages)
         history_count = max(0, len(messages) - 2)
 

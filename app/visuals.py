@@ -62,6 +62,30 @@ def _strict_json_loads(raw: str) -> Any:
     return json.loads(raw, parse_constant=_reject_constant)
 
 
+# Small models sometimes open a table row with an extra bracket: ..., [["a", "b"], ...
+_DOUBLE_ROW_OPEN_RE = re.compile(r",\s*\[\s*\[(?=\s*\")")
+_TRAILING_COMMA_RE = re.compile(r",\s*([\]}])")
+
+
+def _lenient_json_loads(raw: str) -> Any:
+    """Strict parse first; on failure retry once with two narrow, common typo repairs.
+
+    The result still goes through _validate_visual_object, so a repair can never let
+    anything through that a correct block could not.
+    """
+    try:
+        return _strict_json_loads(raw)
+    except Exception:
+        pass
+    repaired = _TRAILING_COMMA_RE.sub(r"\1", _DOUBLE_ROW_OPEN_RE.sub(", [", raw))
+    if repaired == raw:
+        raise ValueError("Invalid kris-visual JSON")
+    return _strict_json_loads(repaired)
+
+
+BROKEN_VISUAL_NOTE = "(A diagram was skipped because its data was incomplete.)"
+
+
 def _validate_visual_object(data: Any) -> Optional[dict[str, Any]]:
     """Validate and normalize one visual payload dict; return None if invalid."""
     if not isinstance(data, dict):
@@ -250,6 +274,9 @@ def _to_plain_text(parsed: Any, raw_body: str) -> str:
         if lines:
             return "\n".join(lines)[:800]
 
+    if parsed is None:
+        # Unreadable data: never show raw JSON to the user.
+        return BROKEN_VISUAL_NOTE
     cleaned = _plain_text(raw_body.replace("`", ""), 240)
     return cleaned or "[Diagram omitted]"
 
@@ -271,7 +298,7 @@ def validate_visuals(text: str) -> str:
         nonlocal kept_count
         body = match.group(1).strip()
         try:
-            parsed = _strict_json_loads(body)
+            parsed = _lenient_json_loads(body)
         except Exception:
             parsed = None
 

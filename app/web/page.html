@@ -1154,7 +1154,7 @@ let rec = null;  // { ctx, stream, node, chunks, timer } while recording
 
 /* ---- Kris's voice: natural voices made on this PC (Kokoro), else Windows' built-in voices ---- */
 const voiceSel = $("voiceSel");
-let naturalVoices = false, speechRun = 0, currentAudio = null;
+let naturalVoices = false, hasMalayalamVoice = false, speechRun = 0, currentAudio = null;
 
 function setupVoices(list) {
   if (voiceSel.options.length) return;
@@ -1179,9 +1179,9 @@ function stopSpeaking() {
 function speechChunks(text) {
   const clean = text.replace(/[*_#`>|]+/g, " ").replace(/https?:\/\/\S+/g, "a link");
   const parts = [];
-  clean.split(/(?<=[.!?])\s+|\n+/).map((s) => s.trim()).filter(Boolean).forEach((s) => {
+  clean.split(/(?<=[.!?।॥])\s+|\n+/).map((s) => s.trim()).filter(Boolean).forEach((s) => {
     const last = parts[parts.length - 1];
-    if (last && last.length + s.length < 160) parts[parts.length - 1] = last + " " + s;
+    if (last && last.length + s.length < 160 && ML_RE.test(last) === ML_RE.test(s)) parts[parts.length - 1] = last + " " + s;
     else for (let i = 0; i < s.length; i += 380) parts.push(s.slice(i, i + 380));
   });
   return parts.slice(0, 15);  // very long answers: the first part is read; the rest is on screen
@@ -1191,8 +1191,8 @@ async function speak(text) {
   stopSpeaking();
   const run = speechRun, choice = voiceSel.value;
   if (choice === "off") return;
-  if (!naturalVoices) return browserSpeak(text, choice);
-  const parts = speechChunks(text);
+  if (!naturalVoices && !(hasMalayalamVoice && ML_RE.test(text))) return browserSpeak(text, choice);
+  const parts = speechChunks(text).filter((p) => (ML_RE.test(p) ? hasMalayalamVoice : naturalVoices));
   const fetchPart = (t) => fetch("/api/speak", {
     method: "POST", headers: { "X-Kris-Token": TOKEN, "Content-Type": "application/json" },
     body: JSON.stringify({ text: t, voice: choice }),
@@ -1339,6 +1339,7 @@ async function refreshToday() {
     $("date").textContent = t.date;
     $("model").textContent = t.model;
     micBtn.hidden = !t.voice;
+    hasMalayalamVoice = !!t.malayalam_voice;
     setupVoices(t.voices || []);
     renderList($("reminders"), t.reminders, (r) => {
       const when = (URGENT_WORD[r.urgency] || "") + r.when + (r.repeat ? "  ·  ↻ " + r.repeat : "");
@@ -1418,7 +1419,8 @@ const L = {
   queue: [], playing: false, audio: null, speaking: false, liveReply: null,
 };
 const liveEl = $("live"), liveOrb = $("liveOrb"), liveLogEl = $("liveLog");
-const ML_RE = /[ഀ-ൿ]/;  // Malayalam script: no local voice for it yet, so it is shown, not spoken
+const LIVE_END_SILENCE_MS = 1400;  // quiet time that ends your turn in Live mode
+const ML_RE = /[ഀ-ൿ]/;  // Malayalam script (U+0D00–U+0D7F), spoken via Piper when available
 
 function liveState(state, status, sub) {
   liveOrb.className = "orb " + state;
@@ -1526,28 +1528,34 @@ function liveFrame(frame, rate) {
   let sum = 0;
   for (let i = 0; i < frame.length; i++) sum += frame[i] * frame[i];
   const rms = Math.sqrt(sum / frame.length), ms = (frame.length / rate) * 1000;
+  // Two levels (hysteresis): louder to START hearing you, softer to KEEP hearing you, so quiet
+  // syllables and short pauses in the middle of a sentence do not end your turn.
   const start = Math.max(0.012, L.noise * 3);
+  const keep = Math.max(0.006, L.noise * 1.6);
   if (L.speaking || L.turnBusy) {
-    // Barge-in: a clearly louder voice while Kris talks or thinks interrupts it
-    L.loudMs = rms > Math.max(0.045, L.noise * 6) ? L.loudMs + ms : 0;
-    if (L.loudMs >= 250) { L.loudMs = 0; bargeIn(); L.inSpeech = true; L.chunks = L.preroll.slice(); L.speechMs = 250; L.silenceMs = 0; }
+    // Barge-in: a clearly louder voice, held a little longer, interrupts Kris (its own voice from
+    // the speakers is mostly removed by echo cancellation and is quieter than a real interruption)
+    L.loudMs = rms > Math.max(0.06, L.noise * 8) ? L.loudMs + ms : 0;
+    if (L.loudMs >= 400) { L.loudMs = 0; bargeIn(); L.inSpeech = true; L.chunks = L.preroll.slice(); L.speechMs = 250; L.silenceMs = 0; }
     else { L.preroll.push(frame); if (L.preroll.length > 8) L.preroll.shift(); return; }
   }
   if (!L.inSpeech) {
     if (rms < start) L.noise = L.noise * 0.97 + rms * 0.03;
     L.preroll.push(frame); if (L.preroll.length > 8) L.preroll.shift();
-    if (rms > start) { L.inSpeech = true; L.chunks = L.preroll.slice(); L.speechMs = 0; L.silenceMs = 0; liveState("hearing", "Hearing you…", ""); }
+    if (rms > start) { L.inSpeech = true; L.chunks = L.preroll.slice(); L.speechMs = 0; L.silenceMs = 0; L.totalMs = 0; liveState("hearing", "Hearing you…", ""); }
     return;
   }
   L.chunks.push(frame);
   liveOrb.style.setProperty("--lvl", String(1 + Math.min(rms * 8, 0.6)));
-  if (rms > start) { L.speechMs += ms; L.silenceMs = 0; } else L.silenceMs += ms;
-  if (L.silenceMs >= 900 || L.speechMs >= 30000) {
-    const chunks = L.chunks, enough = L.speechMs >= 300;
+  L.totalMs = (L.totalMs || 0) + ms;
+  if (rms > keep) { L.speechMs += ms; L.silenceMs = 0; } else L.silenceMs += ms;
+  // Your turn ends after LIVE_END_SILENCE_MS of quiet (natural thinking pauses are shorter), or after 30 s.
+  if (L.silenceMs >= LIVE_END_SILENCE_MS || L.totalMs >= 30000) {
+    const chunks = L.chunks, enough = L.speechMs >= 200;
     L.inSpeech = false; L.chunks = []; L.preroll = [];
     liveOrb.style.setProperty("--lvl", "1");
     if (enough) liveUtterance(chunks, rate);
-    else liveState("listening", "Listening…", "");
+    else liveState("listening", "Listening…", "That was too short to hear. Say it again a little louder.");
   }
 }
 
@@ -1559,12 +1567,12 @@ async function liveUtterance(chunks, rate) {
     });
     const r = await res.json().catch(() => ({ ok: false, error: res.statusText }));
     if (!r.ok || !r.text || !r.text.trim()) { liveState("listening", "Listening…", "Didn't catch that. Try again."); return; }
-    await liveTurn(r.text.trim(), "voice");
+    await liveTurn(r.text.trim(), "voice", r.language || "");
   } catch (e) { liveState("listening", "Listening…", "Voice error: " + e.message); }
 }
 
 /* ---- One turn: stream the reply and speak each finished sentence at once ---- */
-async function liveTurn(text, source) {
+async function liveTurn(text, source, language) {
   if (!L.sessionId || L.turnBusy) return;
   L.turnBusy = true;
   liveMsg("you", text);
@@ -1572,9 +1580,11 @@ async function liveTurn(text, source) {
   L.liveReply = null;
   let result = null;
   try {
+    const payload = { session_id: L.sessionId, text, source };
+    if (language) payload.language = language;
     const res = await fetch("/api/live/turn/stream", {
       method: "POST", headers: { "X-Kris-Token": TOKEN, "Content-Type": "application/json" },
-      body: JSON.stringify({ session_id: L.sessionId, text, source }),
+      body: JSON.stringify(payload),
     });
     if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || res.statusText);
     const reader = res.body.getReader(), dec = new TextDecoder();
@@ -1606,9 +1616,10 @@ async function liveTurn(text, source) {
 
 function liveSpeak(sentence) {
   const choice = voiceSel.value || "female";
-  if (choice === "off" || ML_RE.test(sentence)) return;
+  const isMl = ML_RE.test(sentence);
+  if (choice === "off" || (isMl && !L.cfg.malayalam_voice)) return;
   const item = { text: sentence, blob: null };
-  if (naturalVoices) {
+  if (naturalVoices || (isMl && L.cfg.malayalam_voice)) {
     item.blob = fetch("/api/speak", { method: "POST", headers: { "X-Kris-Token": TOKEN, "Content-Type": "application/json" },
       body: JSON.stringify({ text: sentence, voice: choice }) }).then((r) => (r.ok ? r.blob() : null)).catch(() => null);
   }

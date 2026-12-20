@@ -198,12 +198,14 @@ class KrisWebApp:
     """Application logic behind the HTTP layer (kept separate so it is easy to test)."""
 
     def __init__(self, agent: Any, store: Any, token: Optional[str] = None,
-                 uploads_dir: Optional[Path] = None, speech: Any = None, tts: Any = None) -> None:
+                 uploads_dir: Optional[Path] = None, speech: Any = None, tts: Any = None,
+                 malayalam_tts: Any = None) -> None:
         self.agent = agent
         self.store = store
         self.uploads_dir = uploads_dir
         self.speech = speech  # SpeechRecognizer, or None when voice input is not installed
         self.tts = tts  # VoiceSynth, or None: the page then falls back to the browser's local voices
+        self.malayalam_tts = malayalam_tts if malayalam_tts is not None else getattr(tts, "malayalam", None)
         self.phone_access: Any = None  # PhoneAccess when running as the web app (switch for /phone)
         # Set by app/web/__main__.py: called with "restart" or "off" after the reply has been sent
         self.on_power: Optional[Callable[[str], None]] = None
@@ -245,6 +247,9 @@ class KrisWebApp:
             return {"ok": False, "error": str(exc)}
         return {"ok": True, "attachment": stored.name}
 
+    def has_malayalam_tts(self) -> bool:
+        return (self.malayalam_tts is not None) or (getattr(self.tts, "malayalam", None) is not None)
+
     def voice(self, wav_bytes: bytes) -> dict[str, Any]:
         """Turn a recording into text on this PC; the audio is not stored."""
         from app.personal.speech import SpeechError
@@ -252,15 +257,27 @@ class KrisWebApp:
         if self.speech is None:
             return {"ok": False, "error": "Voice input is not installed (see README, section Voice)."}
         try:
-            text = self.speech.transcribe(wav_bytes)
+            if hasattr(self.speech, "transcribe_with_language"):
+                text, lang = self.speech.transcribe_with_language(wav_bytes)
+            else:
+                text = self.speech.transcribe(wav_bytes)
+                lang = (getattr(self.speech, "language", None) or "en").strip().lower()
         except SpeechError as exc:
             return {"ok": False, "error": str(exc)}
         if not text:
             return {"ok": False, "error": "I didn't catch that. Please try again."}
-        return {"ok": True, "text": text}
+        return {"ok": True, "text": text, "language": lang or "en"}
 
     def speak(self, text: str, voice: str) -> Optional[bytes]:
-        """WAV audio for one or two sentences in a natural local voice (None if not installed)."""
+        """WAV audio for one or two sentences (Kokoro for English, Piper ONNX for Malayalam)."""
+        from app.personal.malayalam_tts import has_malayalam
+        from app.personal.tts import TTSError
+
+        if has_malayalam(text):
+            ml_voice = self.malayalam_tts or getattr(self.tts, "malayalam", None)
+            if ml_voice is not None:
+                return ml_voice.speak(text)
+            raise TTSError("No Malayalam voice installed")
         return self.tts.speak(text, voice) if self.tts is not None else None
 
     def chat(self, message: str, attachment: Optional[str] = None,
@@ -532,8 +549,13 @@ class KrisWebApp:
     # ---- Live mode ------------------------------------------------------------
     def live_config(self) -> dict[str, Any]:
         live = getattr(self.agent, "live", None)
+        ml_ready = self.has_malayalam_tts()
         if live is not None:
-            return live.config_summary(voice_in=self.speech is not None, voice_out=self.tts is not None)
+            return live.config_summary(
+                voice_in=self.speech is not None,
+                voice_out=self.tts is not None,
+                malayalam_voice=ml_ready,
+            )
         from app.live import live_history_turns_from_env
 
         cloud = getattr(self.agent, "cloud", None)
@@ -545,6 +567,7 @@ class KrisWebApp:
             "cloud_fallback_models": list(getattr(cloud.config, "fallback_models", ()) or ()) if cloud is not None else [],
             "voice_in": self.speech is not None,
             "voice_out": self.tts is not None,
+            "malayalam_voice": ml_ready,
             "history_turns": live_history_turns_from_env(),
         }
 
@@ -684,6 +707,7 @@ class KrisWebApp:
             "model": getattr(self.agent.provider, "model", ""),
             "voice": self.speech is not None,
             "voices": self._voice_choices(),
+            "malayalam_voice": self.has_malayalam_tts(),
             "reminders": [{"id": r.id, "text": r.text, "when": format_due(r.due_at),
                            "repeat": describe_repeat(r.repeat, r.due_at),
                            "urgency": urgency(r.due_at, now)} for r in reminders],
@@ -877,7 +901,13 @@ def make_handler(
                 result = {"ok": False, "error": "Internal error."}
             emit({"done": True, **result})
 
-        def _stream_live_turn(self, session_id: int, text: str, source: str) -> None:
+        def _stream_live_turn(
+            self,
+            session_id: int,
+            text: str,
+            source: str,
+            language: Optional[str] = None,
+        ) -> None:
             """Stream a Live mode turn as NDJSON lines: delta, sentence, and done."""
             from app.live import LiveSessionEndedError, LiveSessionNotFoundError, MAX_LIVE_TEXT_CHARS
 
@@ -931,6 +961,7 @@ def make_handler(
                         on_token=stop.wrap_tokens(lambda piece: emit({"delta": piece})),
                         on_sentence=lambda sent: emit({"sentence": sent}),
                         provider_wrapper=lambda inner: _StopCheckProvider(inner, stop.event, _StopRequested),
+                        language=language,
                     )
                     done_payload: dict[str, Any] = {
                         "done": True,
@@ -1318,13 +1349,17 @@ def make_handler(
                     sid = data.get("session_id")
                     text = data.get("text")
                     source = data.get("source", "text")
+                    lang = data.get("language")
                     if isinstance(sid, bool) or not isinstance(sid, int) or sid <= 0:
                         self._json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "'session_id' must be a positive integer."})
                         return
                     if not isinstance(text, str) or not isinstance(source, str):
                         self._json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "'text' and 'source' must be strings."})
                         return
-                    self._stream_live_turn(sid, text, source.strip().lower())
+                    if lang is not None and not isinstance(lang, str):
+                        self._json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "'language' must be a string."})
+                        return
+                    self._stream_live_turn(sid, text, source.strip().lower(), language=lang)
                 elif path == "/api/live/end":
                     sid = data.get("session_id")
                     if isinstance(sid, bool) or not isinstance(sid, int) or sid <= 0:

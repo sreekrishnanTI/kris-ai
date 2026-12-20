@@ -48,12 +48,45 @@ def tidy_transcript(text: str) -> str:
     return " ".join(text.split())
 
 
+def _pick_allowed_language(
+    info: Any,
+    model: Any,
+    samples: Any,
+    allowed: tuple[str, ...],
+) -> str:
+    """Choose the highest-probability language from allowed codes using Whisper info/detect_language."""
+    probs_list = getattr(info, "all_language_probs", None)
+    if not probs_list and hasattr(model, "detect_language"):
+        try:
+            _, _, probs_list = model.detect_language(samples)
+        except Exception:
+            probs_list = None
+    prob_map: dict[str, float] = {}
+    for entry in probs_list or ():
+        if isinstance(entry, (tuple, list)) and len(entry) >= 2:
+            prob_map[str(entry[0]).strip().lower()] = float(entry[1])
+    best = allowed[0]
+    best_prob = -1.0
+    for code in allowed:
+        score = prob_map.get(code, -1.0)
+        if score > best_prob:
+            best_prob = score
+            best = code
+    return best
+
+
 class SpeechRecognizer:
     """Loads the Whisper model on first use and transcribes one recording at a time."""
 
-    def __init__(self, model_dir: Path, language: Optional[str] = "en") -> None:
+    def __init__(
+        self,
+        model_dir: Path,
+        language: Optional[str] = "en",
+        allowed_languages: Optional[tuple[str, ...]] = None,
+    ) -> None:
         self.model_dir = Path(model_dir)
         self.language = language  # None = detect (about 2 s slower on CPU)
+        self.allowed_languages: tuple[str, ...] = tuple(allowed_languages or ())
         self._model: Any = None
         self._lock = threading.Lock()
 
@@ -67,10 +100,20 @@ class SpeechRecognizer:
             import faster_whisper  # noqa: F401
         except ImportError:
             return None
-        language = os.getenv("KRIS_VOICE_LANGUAGE", "en").strip().lower()
-        return cls(model_dir, None if language in {"", "auto"} else language)
+        raw = os.getenv("KRIS_VOICE_LANGUAGE", "en").strip().lower()
+        if raw in {"", "auto"}:
+            return cls(model_dir, language=None)
+        if "," in raw:
+            choices = tuple(dict.fromkeys(p.strip() for p in raw.split(",") if p.strip()))
+            if len(choices) == 1:
+                return cls(model_dir, language=choices[0])
+            if choices:
+                return cls(model_dir, language=None, allowed_languages=choices)
+            return cls(model_dir, language=None)
+        return cls(model_dir, language=raw)
 
-    def transcribe(self, wav_bytes: bytes) -> str:
+    def transcribe_with_language(self, wav_bytes: bytes) -> tuple[str, str]:
+        """Transcribe WAV bytes and return (cleaned_text, detected_or_configured_language)."""
         samples = decode_wav(wav_bytes)
         with self._lock:
             if self._model is None:
@@ -79,6 +122,15 @@ class SpeechRecognizer:
 
                 self._model = WhisperModel(str(self.model_dir), device="cpu", compute_type="int8",
                                            cpu_threads=os.cpu_count() or 4)
-            segments, _ = self._model.transcribe(samples, beam_size=1, vad_filter=True, language=self.language)
+            segments, info = self._model.transcribe(samples, beam_size=1, vad_filter=True, language=self.language)
+            detected = (getattr(info, "language", None) or self.language or "").strip().lower()
+            if self.allowed_languages and detected not in self.allowed_languages:
+                chosen = _pick_allowed_language(info, self._model, samples, self.allowed_languages)
+                segments, _ = self._model.transcribe(samples, beam_size=1, vad_filter=True, language=chosen)
+                detected = chosen
             text = " ".join(segment.text.strip() for segment in segments)
-        return tidy_transcript(text)
+        return tidy_transcript(text), detected or (self.language or "en")
+
+    def transcribe(self, wav_bytes: bytes) -> str:
+        text, _ = self.transcribe_with_language(wav_bytes)
+        return text
